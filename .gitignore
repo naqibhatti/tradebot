@@ -1,0 +1,37 @@
+# Secrets / config
+.env
+*.key
+config.local.json
+
+# Database / runtime data
+*.db
+*.sqlite
+*.sqlite3
+data/*.db
+tradebot.db
+tradebot.db-shm
+tradebot.db-wal
+data_store/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# Packaging
+build/
+dist/
+*.spec.bak
+
+# Logs
+*.log
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

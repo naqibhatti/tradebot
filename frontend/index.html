@@ -1,0 +1,817 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>KuCoin TradeBot</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <script src="/assets/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+  <div id="app">
+    <!-- Sidebar -->
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">KT</div>
+        <div class="brand-text">
+          <span class="brand-title">KuCoin</span>
+          <span class="brand-sub">TradeBot</span>
+        </div>
+      </div>
+      <nav class="nav">
+        <button class="nav-item active" data-view="dashboard"><span>Dashboard</span></button>
+        <button class="nav-item" data-view="confidence"><span>Confidence</span></button>
+        <button class="nav-item" data-view="trades"><span>Trades</span></button>
+        <button class="nav-item" data-view="analytics"><span>Analytics</span></button>
+        <button class="nav-item" data-view="listings"><span>New Listings</span></button>
+        <button class="nav-item" data-view="calibration"><span>Calibration</span></button>
+        <button class="nav-item" data-view="lab"><span>Strategy Lab</span></button>
+        <button class="nav-item" data-view="trendai"><span>Trend AI</span></button>
+      </nav>
+      <div class="sidebar-footer">
+        <div class="conn">
+          <span id="conn-dot" class="dot dot-off"></span>
+          <span id="conn-label">connecting…</span>
+        </div>
+        <div class="disclaimer">Decision-support tool. Not financial advice.</div>
+      </div>
+    </aside>
+
+    <!-- Main -->
+    <main class="main">
+      <!-- Top bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 id="view-title">Dashboard</h1>
+          <span id="engine-pill" class="pill pill-idle">Engine: idle</span>
+          <span id="engine-meta" class="muted engine-meta"></span>
+        </div>
+        <div class="topbar-right">
+          <div class="mode-switch">
+            <span class="mode-label">Market</span>
+            <div class="seg">
+              <button id="market-spot" class="seg-btn active" data-market="spot">Spot</button>
+              <button id="market-futures" class="seg-btn" data-market="futures">Futures</button>
+            </div>
+          </div>
+          <div class="mode-switch">
+            <span class="mode-label">Mode</span>
+            <div class="seg">
+              <button id="mode-demo" class="seg-btn active" data-mode="demo">Demo</button>
+              <button id="mode-live" class="seg-btn" data-mode="live">Live</button>
+            </div>
+          </div>
+          <div class="mode-switch">
+            <span class="mode-label">Strategy</span>
+            <select id="strategy-select" class="select"></select>
+          </div>
+          <button id="reset-demo" class="btn" title="Delete all demo trades and restore the starting paper balance">Reset Demo</button>
+          <button id="engine-toggle" class="btn btn-primary">Start</button>
+        </div>
+      </header>
+
+      <div id="mode-banner" class="banner banner-demo">
+        DEMO MODE — simulated fills on real-time KuCoin prices. No real funds at risk.
+      </div>
+
+      <!-- ============ DASHBOARD VIEW ============ -->
+      <section class="view" id="view-dashboard">
+        <div class="cards">
+          <div class="card stat">
+            <div class="stat-label">Equity</div>
+            <div class="stat-value" id="stat-equity">—</div>
+            <div class="stat-sub" id="stat-equity-sub">cash + positions</div>
+          </div>
+          <div class="card stat">
+            <div class="stat-label">Cash</div>
+            <div class="stat-value" id="stat-cash">—</div>
+            <div class="stat-sub">available</div>
+          </div>
+          <div class="card stat">
+            <div class="stat-label">Realized P&amp;L</div>
+            <div class="stat-value" id="stat-pnl">—</div>
+            <div class="stat-sub" id="stat-trades-count">0 closed trades</div>
+          </div>
+          <div class="card stat">
+            <div class="stat-label">Win Rate</div>
+            <div class="stat-value" id="stat-winrate">—</div>
+            <div class="stat-sub" id="stat-open-count">0 open</div>
+          </div>
+          <div class="card stat">
+            <div class="stat-label">Daily P&amp;L</div>
+            <div class="stat-value" id="stat-daily-pnl-pct">—</div>
+            <div class="stat-sub" id="stat-daily-pnl-sub">0 closed today</div>
+          </div>
+          <div class="card stat">
+            <div class="stat-label">Cumulative P&amp;L</div>
+            <div class="stat-value" id="stat-cumulative-pnl-pct">—</div>
+            <div class="stat-sub" id="stat-cumulative-pnl-sub">0 closed total</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head">
+              <h2>Equity Curve</h2>
+              <span class="muted" id="equity-mode">demo</span>
+            </div>
+            <div class="chart-wrap"><canvas id="equityChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Live Prices</h2></div>
+            <div id="prices" class="prices"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Open Positions</h2>
+            <div class="head-actions">
+              <span class="live-pnl">Invested: <b id="open-invested-total">—</b></span>
+              <span class="live-pnl">Live P&amp;L: <b id="open-pnl-total">—</b></span>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl" id="positions-table">
+              <thead>
+                <tr>
+                  <th>Symbol</th><th>Side</th><th>Qty</th><th>Entry</th><th>Last</th>
+                  <th>Invested</th><th>Stop</th><th>Target</th><th>Conf.</th><th>Unrealized</th><th></th>
+                </tr>
+              </thead>
+              <tbody><tr><td colspan="11" class="empty">No open positions</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Activity Log</h2></div>
+          <div id="activity-log" class="log"></div>
+        </div>
+      </section>
+
+      <!-- ============ CONFIDENCE VIEW ============ -->
+      <section class="view hidden" id="view-confidence">
+        <p class="section-intro">
+          Every evaluation blends <strong>technical analysis</strong> and <strong>internet sentiment</strong>
+          into a confidence score. Click a signal to see exactly why the bot made its call.
+        </p>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Recent Signals</h2></div>
+            <div class="table-wrap signals-scroll">
+              <table class="tbl" id="signals-table">
+                <thead>
+                  <tr><th>Time</th><th>Symbol</th><th>Dir</th><th>Confidence</th><th>Acted</th><th>Why not acted</th></tr>
+                </thead>
+                <tbody><tr><td colspan="6" class="empty">No signals yet</td></tr></tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card">
+            <div class="card-head">
+              <h2>Confidence Breakdown</h2>
+              <span class="muted" id="breakdown-symbol"></span>
+            </div>
+            <div id="breakdown-empty" class="empty-pane">Select a signal to inspect its confidence.</div>
+            <div id="breakdown-body" class="hidden">
+              <div id="bk-action-reason" class="action-reason hidden"></div>
+              <div class="gauge-row">
+                <div class="gauge-wrap"><canvas id="gaugeChart"></canvas>
+                  <div class="gauge-center"><span id="gauge-value">0</span><small>confidence</small></div>
+                </div>
+                <div class="gauge-meta">
+                  <div class="meta-row"><span>Direction</span><b id="bk-dir">—</b></div>
+                  <div class="meta-row"><span>TA score</span><b id="bk-ta">—</b></div>
+                  <div class="meta-row"><span>Sentiment score</span><b id="bk-sent">—</b></div>
+                  <div class="meta-row"><span>Blend (TA/Sent)</span><b id="bk-weights">—</b></div>
+                  <div class="meta-row"><span>Action</span><b id="bk-action">—</b></div>
+                </div>
+              </div>
+              <h3 class="sub">Technical Indicators</h3>
+              <div class="chart-wrap sm"><canvas id="taChart"></canvas></div>
+              <h3 class="sub">Sentiment Sources <small class="muted">(with provenance)</small></h3>
+              <div id="sentiment-sources" class="sources"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ TRADES VIEW ============ -->
+      <section class="view hidden" id="view-trades">
+        <div class="card">
+          <div class="card-head">
+            <h2>Trade History</h2>
+            <div class="head-actions">
+              <span class="muted" id="trades-mode"></span>
+              <button id="export-trades" class="btn btn-sm">Export CSV</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="tbl" id="trades-table">
+              <thead>
+                <tr>
+                  <th>Time</th><th>Symbol</th><th>Side</th><th>Kind</th><th>Reason</th>
+                  <th>Qty</th><th>Price</th><th>Fee</th><th>Conf.</th><th>Realized P&amp;L</th>
+                </tr>
+              </thead>
+              <tbody><tr><td colspan="10" class="empty">No trades yet</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ ANALYTICS VIEW ============ -->
+      <section class="view hidden" id="view-analytics">
+        <p class="section-intro">Closed-trade performance for the current mode — win rate, R-multiples, fee drag, and strategy breakdown.</p>
+        <div class="cards" id="analytics-cards"></div>
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>By Strategy</h2></div>
+            <div id="analytics-by-strategy" class="wf"></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Validation Warnings</h2></div>
+            <div id="validation-issues" class="wf"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ NEW LISTINGS (NCO) VIEW ============ -->
+      <section class="view hidden" id="view-listings">
+        <p class="section-intro">
+          Schedule new KuCoin spot listings. The bot watches each launch time, judges opening momentum,
+          buys when conditions look favorable, and sells on a peak trail or stop.
+        </p>
+
+        <div class="card">
+          <div class="card-head"><h2>NCO Settings</h2></div>
+          <label class="chk"><input type="checkbox" id="nco_enabled" checked /> Enable new-listing trading</label>
+          <div class="grid-2" style="margin-top:14px">
+            <div class="field">
+              <label>Allocation per launch (% equity) <output id="out-nco_allocation_pct"></output></label>
+              <input type="range" min="1" max="25" step="0.5" id="nco_allocation_pct" />
+            </div>
+            <div class="field">
+              <label>Peak trail exit (%) <output id="out-nco_peak_trail_pct"></output></label>
+              <input type="range" min="3" max="25" step="0.5" id="nco_peak_trail_pct" />
+              <small>Sell when price drops this % from the post-entry high.</small>
+            </div>
+            <div class="field">
+              <label>Stop loss (%) <output id="out-nco_stop_loss_pct"></output></label>
+              <input type="range" min="5" max="30" step="0.5" id="nco_stop_loss_pct" />
+            </div>
+            <div class="field">
+              <label>Min entry confidence <output id="out-nco_entry_confidence"></output></label>
+              <input type="range" min="40" max="90" step="1" id="nco_entry_confidence" />
+            </div>
+            <div class="field">
+              <label>Launch watch window (min) <output id="out-nco_watch_minutes"></output></label>
+              <input type="range" min="5" max="120" step="5" id="nco_watch_minutes" />
+            </div>
+            <div class="field">
+              <label>Max hold (hours) <output id="out-nco_max_hold_hours"></output></label>
+              <input type="range" min="1" max="72" step="1" id="nco_max_hold_hours" />
+            </div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="save-nco-settings">Save NCO Settings</button>
+            <span id="save-nco-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Schedule a Listing</h2></div>
+          <div class="lab-controls">
+            <label>Symbol <input type="text" id="nco-symbol" class="input" placeholder="e.g. ABC or ABC/USDT" /></label>
+            <label>Launch (UTC) <input type="datetime-local" id="nco-launch-at" class="input" /></label>
+            <label>Notes <input type="text" id="nco-notes" class="input" placeholder="optional" /></label>
+            <button type="button" class="btn btn-primary" id="nco-add">Add to Schedule</button>
+            <button type="button" class="btn" id="nco-scan">Scan KuCoin</button>
+            <button type="button" class="btn" id="nco-import-scan">Import Scan Results</button>
+          </div>
+          <div id="nco-scan-results" class="wf muted" style="margin-top:12px">Scan KuCoin to preview upcoming USDT listings.</div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Launch Schedule</h2><span class="muted" id="nco-count"></span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="nco-table">
+              <thead>
+                <tr>
+                  <th>Launch (UTC)</th><th>Symbol</th><th>Status</th><th>Entry</th><th>Exit</th><th>Source</th><th></th>
+                </tr>
+              </thead>
+              <tbody><tr><td colspan="7" class="empty">No listings scheduled</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ CALIBRATION VIEW ============ -->
+      <section class="view hidden" id="view-calibration">
+        <p class="section-intro">Tune how often the bot trades and how much risk it takes. Changes apply on the next cycle.</p>
+
+        <div class="calibration-mode-bar" role="tablist" aria-label="Calibration mode">
+          <button type="button" class="mode-tab active" id="cal-mode-simple" data-cal-mode="simple" role="tab" aria-selected="true">Simple</button>
+          <button type="button" class="mode-tab" id="cal-mode-advanced" data-cal-mode="advanced" role="tab" aria-selected="false">Advanced</button>
+        </div>
+
+        <div class="card" id="calibration-simple">
+          <div class="card-head"><h2>Risk / Reward</h2></div>
+          <p class="muted">One slider sets how aggressively the bot trades — position size, stop/target distances, confidence bar, and trade frequency move together.</p>
+          <div class="simple-rr-labels">
+            <span>Protect capital</span>
+            <strong>Balanced</strong>
+            <span>All-in</span>
+          </div>
+          <div class="field simple-rr-field">
+            <input type="range" min="0" max="140" step="5" id="simple_rr_level" aria-label="Risk reward profile" list="simple-rr-ticks" />
+            <datalist id="simple-rr-ticks">
+              <option value="0" label="0"></option>
+              <option value="25"></option>
+              <option value="50"></option>
+              <option value="75"></option>
+              <option value="100"></option>
+              <option value="105"></option>
+              <option value="110"></option>
+              <option value="115"></option>
+              <option value="120"></option>
+              <option value="125"></option>
+              <option value="130"></option>
+              <option value="135"></option>
+              <option value="140"></option>
+            </datalist>
+            <div class="simple-rr-zone-hint">
+              <span>0–100: standard</span>
+              <span class="zone-extreme">105–120: beyond very aggressive</span>
+              <span class="zone-ultra">125–140: beyond maximum</span>
+            </div>
+          </div>
+          <div class="simple-rr-summary" id="simple-rr-summary">—</div>
+          <div class="simple-rr-preview" id="simple-rr-preview"></div>
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="save-simple-calibration">Save</button>
+            <span id="save-simple-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card" id="kucoin-connection-card">
+          <div class="card-head">
+            <h2>KuCoin Connection</h2>
+            <span id="cred-status-pill" class="pill pill-idle">Not connected</span>
+          </div>
+          <p class="muted">
+            Add your KuCoin API key here to enable <strong>Live</strong> trading. Keys are stored locally
+            (Windows Credential Manager or encrypted file) — never in the trade database.
+            Use <strong>trade-only</strong> permissions; disable withdrawals.
+          </p>
+          <div id="cred-connected" class="hidden">
+            <div class="fold"><span>API key</span><b id="cred-masked-key">—</b></div>
+            <div class="fold"><span>Source</span><b id="cred-source">—</b></div>
+            <div class="fold"><span>Spot USDT</span><b id="cred-spot-bal">—</b></div>
+            <div class="fold"><span>Futures USDT</span><b id="cred-fut-bal">—</b></div>
+            <div class="actions">
+              <button id="cred-test-saved" class="btn">Test Connection</button>
+              <button id="cred-remove" class="btn btn-danger">Remove Keys</button>
+            </div>
+          </div>
+          <div id="cred-form">
+            <div class="grid-2">
+              <div class="field">
+                <label>API Key</label>
+                <input type="text" id="cred-api-key" class="input input-wide" autocomplete="off" placeholder="KuCoin API key" />
+              </div>
+              <div class="field">
+                <label>API Secret</label>
+                <input type="password" id="cred-api-secret" class="input input-wide" autocomplete="off" placeholder="Secret" />
+              </div>
+            </div>
+            <div class="field">
+              <label>API Passphrase</label>
+              <input type="password" id="cred-api-passphrase" class="input input-wide" autocomplete="off" placeholder="Passphrase you set when creating the key" />
+            </div>
+            <div class="actions">
+              <button id="cred-test" class="btn">Test Connection</button>
+              <button id="cred-save" class="btn btn-primary">Save &amp; Connect</button>
+              <span id="cred-status-msg" class="save-status"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" id="symbol-universe-card">
+          <div class="card-head"><h2>Symbols to Trade</h2></div>
+          <p class="muted">Uncheck any crypto to exclude it from signals and new trades. At least one symbol must stay enabled.</p>
+          <div class="symbol-toolbar">
+            <button type="button" class="btn btn-sm" id="symbols-select-all">Select all</button>
+            <button type="button" class="btn btn-sm" id="symbols-deselect-all">Deselect all</button>
+          </div>
+          <div id="symbol-toggles" class="symbol-toggles"></div>
+          <div class="actions">
+            <button type="button" id="save-symbols" class="btn btn-primary">Save Symbols</button>
+            <span id="save-symbols-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div id="calibration-advanced" class="hidden">
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Trade Frequency</h2></div>
+            <div class="field">
+              <label>Signal confidence threshold <output id="out-signal_threshold"></output></label>
+              <input type="range" min="0" max="100" step="1" id="signal_threshold" />
+              <small>Only trade when confidence is at least this high.</small>
+            </div>
+            <div class="field">
+              <label>Max trades per day <output id="out-max_trades_per_day"></output></label>
+              <input type="range" min="0" max="100" step="1" id="max_trades_per_day" />
+            </div>
+            <div class="field">
+              <label>Min minutes between trades <output id="out-min_interval_minutes"></output></label>
+              <input type="range" min="0" max="240" step="5" id="min_interval_minutes" />
+            </div>
+            <div class="field">
+              <label>Max concurrent positions <output id="out-max_concurrent_positions"></output>
+                <span class="muted" id="concurrent-usage"></span></label>
+              <input type="range" min="1" max="20" step="1" id="max_concurrent_positions" />
+            </div>
+            <div class="actions">
+              <button type="button" class="btn btn-primary save-calibration">Save Frequency</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h2>Risk Controls</h2></div>
+            <div class="field" id="leverage-field">
+              <label>Leverage (futures only) <output id="out-leverage"></output>x</label>
+              <input type="range" min="1" max="50" step="1" id="leverage" />
+              <small>Higher leverage means bigger positions and closer liquidation. Used only in Futures market.</small>
+            </div>
+            <div class="field">
+              <label>Risk per trade (% equity) <output id="out-risk_per_trade_pct"></output></label>
+              <input type="range" min="0.1" max="20" step="0.1" id="risk_per_trade_pct" />
+            </div>
+            <div class="field">
+              <label>Max position size (% equity) <output id="out-max_position_pct"></output></label>
+              <input type="range" min="1" max="100" step="1" id="max_position_pct" />
+            </div>
+            <div class="field">
+              <label>Stop loss (%) <output id="out-stop_loss_pct"></output></label>
+              <input type="range" min="0.5" max="30" step="0.5" id="stop_loss_pct" />
+            </div>
+            <div class="field">
+              <label>Take profit (%) <output id="out-take_profit_pct"></output></label>
+              <input type="range" min="0.5" max="60" step="0.5" id="take_profit_pct" />
+            </div>
+            <div class="field">
+              <label>Daily max drawdown kill-switch (%) <output id="out-daily_max_drawdown_pct"></output></label>
+              <input type="range" min="1" max="80" step="1" id="daily_max_drawdown_pct" />
+            </div>
+            <div class="actions">
+              <button type="button" class="btn btn-primary save-calibration">Save Risk</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Calibration Presets</h2></div>
+          <div class="lab-controls">
+            <input type="text" id="preset-name" class="input" placeholder="Preset name" />
+            <button id="preset-save" class="btn">Save Current</button>
+            <select id="preset-select" class="select"></select>
+            <button id="preset-load" class="btn btn-primary">Load Preset</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Safety Rails</h2></div>
+          <div class="grid-2">
+            <div>
+              <div class="field"><label>Max consecutive losses <output id="out-max_consecutive_losses"></output></label>
+                <input type="range" min="0" max="10" step="1" id="max_consecutive_losses" /></div>
+              <div class="field"><label>Loss-streak cooldown (min) <output id="out-loss_streak_cooldown_minutes"></output></label>
+                <input type="range" min="0" max="480" step="15" id="loss_streak_cooldown_minutes" /></div>
+              <div class="field"><label>Max spread (bps, 0=off) <output id="out-max_spread_bps"></output></label>
+                <input type="range" min="0" max="100" step="1" id="max_spread_bps" /></div>
+            </div>
+            <div>
+              <div class="field"><label>Net exposure limit (%) <output id="out-net_exposure_limit_pct"></output></label>
+                <input type="range" min="20" max="200" step="5" id="net_exposure_limit_pct" /></div>
+              <label class="chk"><input type="checkbox" id="live_read_only" /> Live read-only (block new entries)</label>
+              <label class="chk"><input type="checkbox" id="use_onchain" /> On-chain signal hook (when provider wired)</label>
+            </div>
+          </div>
+          <div class="actions">
+            <button type="button" class="btn btn-primary" id="save-safety-rails">Save Safety Rails</button>
+            <span id="save-safety-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Decision Weighting</h2></div>
+          <div class="grid-2">
+            <div class="field">
+              <label>Technical analysis weight <output id="out-ta_weight"></output></label>
+              <input type="range" min="0" max="1" step="0.05" id="ta_weight" />
+            </div>
+            <div class="field">
+              <label>Sentiment weight <output id="out-sentiment_weight"></output></label>
+              <input type="range" min="0" max="1" step="0.05" id="sentiment_weight" />
+            </div>
+          </div>
+          <div class="actions">
+            <button id="save-settings" class="btn btn-primary">Save Calibration</button>
+            <span id="save-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Exits &amp; Execution <small class="muted">(Phase 1)</small></h2></div>
+          <div class="grid-2">
+            <div>
+              <label class="chk"><input type="checkbox" id="use_regime_filter" /> Regime filter (route strategy by trend/range)</label>
+              <label class="chk"><input type="checkbox" id="use_atr_exits" /> ATR-based stops &amp; targets</label>
+              <label class="chk"><input type="checkbox" id="use_trailing_stop" /> Trailing stop</label>
+              <label class="chk"><input type="checkbox" id="use_signal_reversal_exit" checked /> Exit on trend reversal (close opposing position)</label>
+              <label class="chk"><input type="checkbox" id="use_partial_tp" /> Partial take-profit</label>
+              <label class="chk"><input type="checkbox" id="use_maker_orders" /> Maker (post-only) orders — lower fees</label>
+              <label class="chk"><input type="checkbox" id="use_exchange_stops" checked /> Exchange-native stop orders (live futures)</label>
+            </div>
+            <div>
+              <div class="field"><label>ATR stop × <output id="out-atr_stop_mult"></output></label>
+                <input type="range" min="0.5" max="6" step="0.1" id="atr_stop_mult" /></div>
+              <div class="field"><label>ATR target × <output id="out-atr_target_mult"></output></label>
+                <input type="range" min="0.5" max="10" step="0.1" id="atr_target_mult" /></div>
+              <div class="field"><label>Trailing ATR × <output id="out-trailing_atr_mult"></output></label>
+                <input type="range" min="0.5" max="8" step="0.1" id="trailing_atr_mult" /></div>
+              <div class="field"><label>Breakeven at R <output id="out-breakeven_at_r"></output></label>
+                <input type="range" min="0" max="5" step="0.1" id="breakeven_at_r" /></div>
+              <div class="field"><label>Partial TP % of qty <output id="out-partial_tp_pct"></output></label>
+                <input type="range" min="0" max="100" step="5" id="partial_tp_pct" /></div>
+              <div class="field"><label>Max hold hours (0=off) <output id="out-max_hold_hours"></output></label>
+                <input type="range" min="0" max="336" step="1" id="max_hold_hours" /></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Scalping Mode</h2></div>
+          <p class="muted section-intro" style="margin-top:0">
+            Fast 5m micro-momentum on a <strong>15s engine loop</strong> (futures recommended). Applies tight ATR exits and high trade caps.
+          </p>
+          <div class="grid-2">
+            <div>
+              <label>Scalp timeframe
+                <select id="scalping_timeframe" class="select">
+                  <option value="1m">1m</option>
+                  <option value="3m">3m</option>
+                  <option value="5m" selected>5m</option>
+                  <option value="15m">15m</option>
+                </select>
+              </label>
+              <div class="field"><label>Engine loop (sec) <output id="out-scalping_loop_seconds"></output></label>
+                <input type="range" min="10" max="120" step="5" id="scalping_loop_seconds" /></div>
+              <div class="field"><label>Max scalp hold (min) <output id="out-scalping_max_hold_minutes"></output></label>
+                <input type="range" min="15" max="240" step="15" id="scalping_max_hold_minutes" /></div>
+            </div>
+            <div class="actions" style="align-items:flex-start;padding-top:8px">
+              <button id="apply-scalping-preset" class="btn btn-primary">Apply Scalping Preset</button>
+              <span id="scalping-preset-status" class="save-status"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Long-Term Hold <small class="muted">(research-driven accumulation)</small></h2></div>
+          <p class="muted" style="margin:0 0 12px">Scores every symbol on trend, momentum, drawdown zone, volatility, and TA — then buys the best candidate on spot and holds until the thesis breaks.</p>
+          <div class="actions" style="align-items:flex-start">
+            <button id="apply-hold-preset" class="btn btn-primary">Apply Long-Term Hold Preset</button>
+            <span id="hold-preset-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Advanced Sizing &amp; ML <small class="muted">(Phases 2-3)</small></h2></div>
+          <div class="grid-2">
+            <div>
+              <label class="chk"><input type="checkbox" id="use_kelly" /> Fractional Kelly sizing</label>
+              <label class="chk"><input type="checkbox" id="use_vol_target" /> Volatility targeting</label>
+              <label class="chk"><input type="checkbox" id="use_correlation_cap" /> Correlation exposure cap</label>
+              <label class="chk"><input type="checkbox" id="use_mtf" /> Multi-timeframe trend filter</label>
+              <label class="chk"><input type="checkbox" id="use_funding_filter" /> Funding-rate input (futures)</label>
+              <label class="chk"><input type="checkbox" id="use_meta_filter" /> ML meta-label filter</label>
+            </div>
+            <div>
+              <div class="field"><label>Kelly fraction <output id="out-kelly_fraction"></output></label>
+                <input type="range" min="0" max="1" step="0.05" id="kelly_fraction" /></div>
+              <div class="field"><label>Target daily vol % <output id="out-vol_target_pct"></output></label>
+                <input type="range" min="0.5" max="20" step="0.5" id="vol_target_pct" /></div>
+              <div class="field"><label>Meta prob. threshold <output id="out-meta_threshold"></output></label>
+                <input type="range" min="0" max="1" step="0.05" id="meta_threshold" /></div>
+              <div class="field"><label>Higher timeframe (MTF)</label>
+                <select id="higher_timeframe" class="select">
+                  <option>15m</option><option>30m</option><option>1h</option><option>2h</option>
+                  <option selected>4h</option><option>6h</option><option>12h</option><option>1d</option>
+                </select></div>
+            </div>
+          </div>
+          <div class="actions">
+            <button id="save-advanced" class="btn btn-primary">Save Advanced</button>
+            <span id="save-advanced-status" class="save-status"></span>
+          </div>
+        </div>
+        </div>
+      </section>
+
+      <!-- ============ STRATEGY LAB VIEW ============ -->
+      <section class="view hidden" id="view-lab">
+        <p class="section-intro">
+          Backtest any strategy on historical KuCoin data with the same fee + slippage model as live paper trading,
+          then <strong>walk-forward validate</strong> it and train the ML meta-filter. Uses your current calibration.
+        </p>
+        <div class="card">
+          <div class="card-head"><h2>Backtest</h2></div>
+          <div class="lab-controls">
+            <label>Symbol <select id="bt-symbol" class="select"></select></label>
+            <label>Strategy <select id="bt-strategy" class="select"></select>
+              <span id="bt-strategy-badge" class="pill pill-idle"></span></label>
+            <label>Timeframe
+              <select id="bt-timeframe" class="select">
+                <option>5m</option><option>15m</option><option>30m</option>
+                <option selected>1h</option><option>2h</option><option>4h</option><option>1d</option>
+              </select>
+            </label>
+            <button id="bt-run" class="btn btn-primary">Run Backtest</button>
+            <button id="meta-train" class="btn" title="Train the global ML meta-filter on all tracked symbols">Train Global ML Filter</button>
+            <span id="lab-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Train Trend Model</h2></div>
+          <p class="muted section-intro" style="margin-top:0">
+            Train a per-symbol ML meta-filter on historical candles. Use <strong>90 days+</strong> for trend
+            (30 days often has too few trend signals). The engine uses the symbol-specific model when
+            <strong>ML meta-label filter</strong> is enabled in calibration (falls back to the global model).
+          </p>
+          <div class="lab-controls">
+            <label>Symbol <select id="meta-trend-symbol" class="select"></select></label>
+            <label>Strategy <select id="meta-trend-strategy" class="select"></select></label>
+            <label>Timeframe
+              <select id="meta-trend-timeframe" class="select">
+                <option>5m</option><option>15m</option><option>30m</option>
+                <option selected>1h</option><option>2h</option><option>4h</option><option>1d</option>
+              </select>
+            </label>
+            <label>History period
+              <select id="meta-trend-period" class="select">
+                <option value="30d">30 days</option>
+                <option value="90d" selected>90 days</option>
+                <option value="180d">6 months</option>
+                <option value="365d">1 year</option>
+                <option value="730d">2 years</option>
+              </select>
+            </label>
+            <button id="meta-trend-train" class="btn btn-primary">Train Trend Model</button>
+          </div>
+        </div>
+
+        <div class="cards" id="bt-metrics"></div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Backtest Equity Curve</h2></div>
+            <div class="chart-wrap"><canvas id="btEquityChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Walk-Forward Validation</h2></div>
+            <div id="bt-wf" class="wf"><div class="muted">Run a backtest to see out-of-sample fold results.</div></div>
+            <div class="card-head"><h2>ML Meta-Filter</h2></div>
+            <div class="lab-controls" style="margin-bottom:12px">
+              <label>View model
+                <select id="meta-view-symbol" class="select">
+                  <option value="">Global</option>
+                </select>
+              </label>
+            </div>
+            <div id="meta-info" class="wf"><div class="muted">No model trained yet.</div></div>
+            <div id="meta-models-list" class="wf muted" style="margin-top:8px"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Backtest Trades</h2><span class="muted" id="bt-trades-count"></span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="bt-trades-table">
+              <thead>
+                <tr><th>Time</th><th>Side</th><th>Kind</th><th>Reason</th><th>Price</th><th>Qty</th><th>P&amp;L</th><th>R</th></tr>
+              </thead>
+              <tbody><tr><td colspan="8" class="empty">No backtest yet</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ TREND AI VIEW ============ -->
+      <section class="view hidden" id="view-trendai">
+        <p class="section-intro">
+          Deep-learning model trained on your chosen <strong>symbol</strong>, <strong>timeframe</strong>, and <strong>history length</strong>.
+          Each point predicts the <strong>next bar close</strong>; charts compare that forecast to what actually happened.
+        </p>
+
+        <div class="card" style="margin-bottom:14px">
+          <div class="card-head"><h2>Model settings</h2></div>
+          <div class="form-row">
+            <label>Symbol <select id="trend-symbol" class="select"></select></label>
+            <label>Timeframe
+              <select id="trend-timeframe" class="select">
+                <option value="1m">1 minute</option>
+                <option value="3m">3 minutes</option>
+                <option value="5m">5 minutes</option>
+                <option value="15m">15 minutes</option>
+                <option value="30m">30 minutes</option>
+                <option value="1h">1 hour</option>
+                <option value="4h">4 hours</option>
+              </select>
+            </label>
+            <label>History duration
+              <select id="trend-days" class="select">
+                <option value="30">30 days</option>
+                <option value="90">90 days</option>
+                <option value="180">180 days</option>
+                <option value="365">1 year</option>
+                <option value="730">2 years</option>
+                <option value="1095" selected>3 years</option>
+              </select>
+            </label>
+            <label>Trained models
+              <select id="trend-model-pick" class="select">
+                <option value="">— current selection —</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="cards trend-stats" id="trend-stats">
+          <div class="card stat"><div class="stat-label">P(up) distribution</div><div class="stat-value" id="trend-pup">—</div></div>
+          <div class="card stat"><div class="stat-label">P(up) binary model</div><div class="stat-value" id="trend-bin">—</div></div>
+          <div class="card stat"><div class="stat-label">Dir acc (P up)</div><div class="stat-value" id="trend-conf">—</div></div>
+          <div class="card stat"><div class="stat-label">Dir acc (binary)</div><div class="stat-value" id="trend-dir-bin">—</div></div>
+          <div class="card stat"><div class="stat-label">Dir acc (confident)</div><div class="stat-value" id="trend-conf-dir">—</div></div>
+          <div class="card stat"><div class="stat-label">Mean abs error</div><div class="stat-value" id="trend-acc">—</div></div>
+        </div>
+
+        <div class="card" id="trend-training-metrics-card" style="margin-bottom:14px">
+          <div class="card-head"><h2>Training holdout metrics</h2></div>
+          <div class="cards trend-stats" id="trend-training-stats">
+            <div class="card stat"><div class="stat-label">Holdout dir (P up)</div><div class="stat-value" id="trend-h-pup">—</div></div>
+            <div class="card stat"><div class="stat-label">Holdout dir (binary)</div><div class="stat-value" id="trend-h-bin">—</div></div>
+            <div class="card stat"><div class="stat-label">Holdout dir (confident)</div><div class="stat-value" id="trend-h-conf">—</div></div>
+            <div class="card stat"><div class="stat-label">Bin top-1 accuracy</div><div class="stat-value" id="trend-h-top1">—</div></div>
+            <div class="card stat"><div class="stat-label">Base rate up</div><div class="stat-value" id="trend-h-base">—</div></div>
+            <div class="card stat"><div class="stat-label">Holdout MAE</div><div class="stat-value" id="trend-h-mae">—</div></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <h2 id="trend-chart-title">Forecast vs Actual</h2>
+            <div class="trend-actions">
+              <button id="trend-train-btn" class="btn btn-primary">Train model</button>
+              <button id="trend-refresh-btn" class="btn">Refresh</button>
+              <span id="trend-train-status" class="save-status"></span>
+            </div>
+          </div>
+          <div class="trend-legend">
+            <span class="legend-item"><i class="swatch sw-gray"></i> Actual next return %</span>
+            <span class="legend-item"><i class="swatch sw-green"></i> Predicted return %</span>
+            <span class="legend-item"><i class="swatch sw-amber"></i> P(up) from distribution</span>
+            <span class="legend-item"><i class="swatch sw-red"></i> Large forecast error</span>
+          </div>
+          <div class="trend-progress hidden" id="trend-progress-wrap">
+            <div class="trend-progress-bar"><div id="trend-progress-fill" style="width:0%"></div></div>
+            <span id="trend-progress-label" class="muted"></span>
+          </div>
+          <div class="chart-wrap trend-chart-wrap"><canvas id="trendReturnChart"></canvas></div>
+          <div class="chart-wrap" style="margin-top:12px;height:200px"><canvas id="trendProbChart"></canvas></div>
+          <div class="chart-wrap" style="margin-top:12px;height:200px"><canvas id="trendErrorChart"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>How to read this</h2></div>
+          <ul class="trend-help">
+            <li>All return and error charts use <strong>percentages</strong>, not dollar amounts.</li>
+            <li><strong>Return chart:</strong> predicted vs actual next-bar % move from current close.</li>
+            <li><strong>P(up) chart:</strong> amber = distribution P(up); cyan dashed = binary direction model.</li>
+            <li><strong>Error chart:</strong> forecast error in % (predicted return − actual return).</li>
+            <li>Direction accuracy uses P(up)≥50% and a separate binary model; confident = P outside 45–55%.</li>
+            <li>This is a research signal — not a guarantee. Use with risk controls.</li>
+          </ul>
+        </div>
+      </section>
+    </main>
+  </div>
+  <div id="toast-root" class="toast-root"></div>
+  <script src="/assets/app.js"></script>
+</body>
+</html>
