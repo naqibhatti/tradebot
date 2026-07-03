@@ -28,6 +28,7 @@ PROJECTION_MODES = (
     ("leveraged_2x", 2.0),
     ("leveraged_3x", 3.0),
 )
+PSX_PROJECTION_MODES = (("spot", 1.0),)
 
 
 def _confidence_label(score: float) -> str:
@@ -56,6 +57,7 @@ def suggested_allocation(
     composite_score: float,
     *,
     max_position_pct: Optional[float] = None,
+    currency: str = "USD",
 ) -> Dict:
     equity = max(0.0, float(equity))
     max_pct = float(max_position_pct or LONG_TERM_HOLD_PRESET["max_position_pct"])
@@ -65,6 +67,8 @@ def suggested_allocation(
     amount = equity * alloc_pct / 100.0
     return {
         "equity": round(equity, 2),
+        "currency": currency,
+        "suggested_amount": round(amount, 2),
         "suggested_usd": round(amount, 2),
         "suggested_pct": round(alloc_pct, 1),
         "max_position_pct": max_pct,
@@ -184,11 +188,17 @@ def build_pick_outlook(
     equity: float,
     *,
     max_position_pct: Optional[float] = None,
+    currency: str = "USD",
+    projection_modes=PROJECTION_MODES,
+    asset_class: str = "crypto",
 ) -> Dict:
     rets = _daily_returns(df["close"])
-    vol_pct = float(np.std(rets[-90:]) * np.sqrt(365) * 100) if len(rets) >= 90 else 0.0
-    alloc = suggested_allocation(equity, report.composite_score, max_position_pct=max_position_pct)
-    inv = alloc["suggested_usd"]
+    ann = 252 if asset_class == "equity" else 365
+    vol_pct = float(np.std(rets[-90:]) * np.sqrt(ann) * 100) if len(rets) >= 90 else 0.0
+    alloc = suggested_allocation(
+        equity, report.composite_score, max_position_pct=max_position_pct, currency=currency,
+    )
+    inv = alloc["suggested_amount"]
 
     horizons = []
     for label, days in HORIZONS:
@@ -196,7 +206,7 @@ def build_pick_outlook(
         horizons.append({"label": label, **sim})
 
     projections: Dict[str, List[Dict]] = {}
-    for mode_key, lev in PROJECTION_MODES:
+    for mode_key, lev in projection_modes:
         mode_horizons = []
         for label, days in HORIZONS:
             sim = simulate_horizon(rets, inv, days, score=report.composite_score, leverage=lev)
@@ -207,6 +217,8 @@ def build_pick_outlook(
 
     return {
         **report.as_dict(),
+        "currency": currency,
+        "asset_class": asset_class,
         "confidence": _confidence_label(report.composite_score),
         "volatility_pct": round(vol_pct, 1),
         "allocation": alloc,
@@ -250,8 +262,14 @@ def build_daily_pick(
     max_position_pct: Optional[float] = None,
     bar_limit: int = 400,
     runners_up: int = DEFAULT_RUNNERS_UP,
+    universe_key: str = "kucoin_top_usdt_plus_configured",
+    currency: str = "USD",
+    projection_modes=PROJECTION_MODES,
+    asset_class: str = "crypto",
 ) -> Dict:
-    ranked = rank_coins(market_data, symbols, timeframe=timeframe, limit_bars=bar_limit)
+    ranked = rank_coins(
+        market_data, symbols, timeframe=timeframe, limit_bars=bar_limit, asset_class=asset_class,
+    )
     if not ranked:
         return {
             "ok": False,
@@ -267,24 +285,30 @@ def build_daily_pick(
 
     pick = build_pick_outlook(
         df, top, equity, max_position_pct=max_position_pct,
+        currency=currency, projection_modes=projection_modes, asset_class=asset_class,
     )
     runners = []
     for r in ranked[1 : 1 + runners_up]:
         item = r.as_dict()
         item["confidence"] = _confidence_label(r.composite_score)
-        alloc = suggested_allocation(equity, r.composite_score, max_position_pct=max_position_pct)
-        item["suggested_usd"] = alloc["suggested_usd"]
+        alloc = suggested_allocation(
+            equity, r.composite_score, max_position_pct=max_position_pct, currency=currency,
+        )
+        item["suggested_amount"] = alloc["suggested_amount"]
+        item["suggested_usd"] = alloc["suggested_amount"]
         item["suggested_pct"] = alloc["suggested_pct"]
         runners.append(item)
 
     return {
         "ok": True,
+        "market": "crypto" if asset_class == "crypto" else "psx",
+        "currency": currency,
         "generated_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "timeframe": timeframe,
         "scan": {
             "symbols_requested": len(symbols),
             "symbols_scored": len(ranked),
-            "universe": "kucoin_top_usdt_plus_configured",
+            "universe": universe_key,
         },
         "equity": round(float(equity), 2),
         "pick": pick,
@@ -295,3 +319,40 @@ def build_daily_pick(
             "future results can differ materially."
         ),
     }
+
+
+def scan_psx_universe(market_data, *, limit: int = DEFAULT_SCAN_LIMIT) -> List[str]:
+    """Return PSX tickers for research scan."""
+    if hasattr(market_data, "list_psx_symbols"):
+        return market_data.list_psx_symbols(limit=limit)
+    from backend.data.psx_symbols import list_psx_symbols
+
+    return list_psx_symbols(limit=limit)
+
+
+def build_psx_daily_pick(
+    market_data,
+    *,
+    equity: float,
+    limit: int = DEFAULT_SCAN_LIMIT,
+    max_position_pct: Optional[float] = None,
+    bar_limit: int = 400,
+    runners_up: int = DEFAULT_RUNNERS_UP,
+) -> Dict:
+    """Daily long-term hold pick for Pakistan Stock Exchange equities."""
+    symbols = scan_psx_universe(market_data, limit=limit)
+    if hasattr(market_data, "prefetch_ohlcv"):
+        market_data.prefetch_ohlcv(symbols, limit=bar_limit)
+    return build_daily_pick(
+        market_data,
+        symbols,
+        equity=equity,
+        timeframe="1d",
+        max_position_pct=max_position_pct,
+        bar_limit=bar_limit,
+        runners_up=runners_up,
+        universe_key="psx_kse_universe",
+        currency="PKR",
+        projection_modes=PSX_PROJECTION_MODES,
+        asset_class="equity",
+    )

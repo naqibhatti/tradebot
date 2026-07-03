@@ -244,7 +244,7 @@ def research_daily_pick(limit: int = 120, refresh: bool = False):
 
     tf = params.get("hold_timeframe", "1d")
     max_pos = float(params.get("max_position_pct") or 85.0)
-    cache_key = f"{limit}:{tf}:{round(equity, 2)}:{max_pos}"
+    cache_key = f"v3:{limit}:{tf}:{round(equity, 2)}:{max_pos}"
     now = time.time()
     if (
         not refresh
@@ -405,6 +405,72 @@ def research_daily_pick_invest(payload: DailyPickInvest):
         "position_id": position.id,
         "overview": overview,
     }
+
+
+_psx_pick_cache: dict = {"at": 0.0, "key": "", "data": None}
+_PSX_PICK_TTL = 3600.0
+
+
+@router.get("/research/psx/daily-pick")
+def research_psx_daily_pick(limit: int = 80, refresh: bool = False):
+    """Scan PSX universe, rank for long-term hold, return probabilistic daily pick (PKR)."""
+    import time
+
+    from backend.analysis.hold_outlook import build_psx_daily_pick
+    from backend.data.psx_market_data import get_psx_market_data
+
+    limit = max(20, min(int(limit), 100))
+    settings = get_settings()
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        params = profile.as_dict()
+
+    equity = float(settings.psx_paper_balance)
+    max_pos = float(params.get("max_position_pct") or 85.0)
+    cache_key = f"v2:{limit}:{round(equity, 2)}:{max_pos}"
+    now = time.time()
+    if (
+        not refresh
+        and _psx_pick_cache.get("data")
+        and _psx_pick_cache.get("key") == cache_key
+        and now - float(_psx_pick_cache.get("at") or 0) < _PSX_PICK_TTL
+    ):
+        return _psx_pick_cache["data"]
+
+    market = get_psx_market_data()
+    result = build_psx_daily_pick(
+        market,
+        equity=equity,
+        limit=limit,
+        max_position_pct=max_pos,
+    )
+    _psx_pick_cache.update({"at": now, "key": cache_key, "data": result})
+    return result
+
+
+@router.post("/research/psx/daily-pick/simulate")
+def research_psx_daily_pick_simulate(payload: DailyPickSimulate):
+    """Custom PSX horizon simulation without rescanning the universe."""
+    from backend.analysis.hold_outlook import simulate_horizon
+    from backend.data.psx_market_data import get_psx_market_data
+    from backend.data.psx_symbols import normalize_psx_symbol
+
+    symbol = normalize_psx_symbol(payload.symbol)
+    market = get_psx_market_data()
+    try:
+        df = market.fetch_ohlcv(symbol, "1d", limit=400)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    rets = df["close"].pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().to_numpy()
+    sim = simulate_horizon(
+        rets,
+        payload.investment_usd,
+        payload.horizon_days,
+        score=payload.score,
+        leverage=1.0,
+    )
+    return {"ok": True, "symbol": symbol, "currency": "PKR", "simulation": sim}
 
 
 @router.get("/validate")

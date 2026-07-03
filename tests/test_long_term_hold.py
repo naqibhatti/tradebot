@@ -1,6 +1,7 @@
 """Tests for coin research and long-term hold strategy."""
 from __future__ import annotations
 
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -58,6 +59,28 @@ def test_long_term_hold_generate_long_on_uptrend():
     sig = strat.generate(ctx)
     assert sig.direction == "long"
     assert sig.strength > 0.0
+
+
+def test_parabolic_move_scores_lower_than_steady_uptrend():
+    steady = _synthetic_uptrend(300)
+    steady_score = analyze_coin(steady, "STEADY/USDT").composite_score
+
+    idx = pd.date_range("2023-01-01", periods=300, freq="D")
+    base = pd.Series(0.05, index=idx)
+    base.iloc[-30:] = base.iloc[-31] * np.linspace(1.0, 10.0, 30)
+    pump = pd.DataFrame(
+        {
+            "open": base * 0.98,
+            "high": base * 1.05,
+            "low": base * 0.95,
+            "close": base,
+            "volume": 1_000_000.0,
+        },
+        index=idx,
+    )
+    pump_score = analyze_coin(pump, "PUMP/USDT").composite_score
+    assert pump_score < steady_score
+    assert pump_score < 62.0
 
 
 def test_rank_coins_empty_on_bad_data(monkeypatch):

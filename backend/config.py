@@ -54,6 +54,7 @@ class Settings(BaseSettings):
 
     # --- Paper / demo mode ---
     paper_balance: float = Field(default=10_000.0, alias="TRADEBOT_PAPER_BALANCE")
+    psx_paper_balance: float = Field(default=1_000_000.0, alias="TRADEBOT_PSX_PAPER_BALANCE")
 
     # --- Sentiment providers (optional paid keys) ---
     cryptopanic_api_key: str = Field(default="", alias="CRYPTOPANIC_API_KEY")

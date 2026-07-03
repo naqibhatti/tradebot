@@ -27,6 +27,7 @@
         <button class="nav-item" data-view="calibration"><span>Calibration</span></button>
         <button class="nav-item" data-view="lab"><span>Strategy Lab</span></button>
         <button class="nav-item" data-view="pick"><span>Daily Pick</span></button>
+        <button class="nav-item" data-view="psxpick"><span>PSX Pick</span></button>
         <button class="nav-item" data-view="trendai"><span>Trend AI</span></button>
       </nav>
       <div class="sidebar-footer">
@@ -818,6 +819,109 @@
           <div class="card-head"><h2>Runners-up</h2><span class="muted" id="pick-scan-meta"></span></div>
           <div class="table-wrap">
             <table class="tbl" id="pick-runners-table">
+              <thead>
+                <tr><th>#</th><th>Symbol</th><th>Score</th><th>Regime</th><th>Suggested</th><th>Rec</th></tr>
+              </thead>
+              <tbody><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ PSX PICK VIEW ============ -->
+      <section class="view hidden" id="view-psxpick">
+        <p class="section-intro">
+          Scans up to <strong>80 Pakistan Stock Exchange (PSX) equities</strong>, ranks them for long-term hold,
+          and shows a <strong>probabilistic outlook in PKR</strong> (research only — no broker execution). Data from the official PSX Data Portal.
+        </p>
+
+        <div class="pick-actions">
+          <button id="psx-refresh-btn" class="btn btn-primary">Refresh scan</button>
+          <span id="psx-status" class="save-status"></span>
+          <span id="psx-generated" class="muted"></span>
+        </div>
+
+        <div id="psx-hero" class="card pick-hero hidden">
+          <div class="pick-hero-head">
+            <div>
+              <div class="pick-label">Preferred PSX pick of the day</div>
+              <h2 id="psx-symbol">—</h2>
+              <div id="psx-rec" class="pick-rec-pill">—</div>
+            </div>
+            <div class="pick-score-wrap">
+              <div class="pick-score" id="psx-score">—</div>
+              <div class="muted">research score</div>
+            </div>
+          </div>
+          <div class="cards pick-stats">
+            <div class="card stat"><div class="stat-label">Price (PKR)</div><div class="stat-value" id="psx-price">—</div></div>
+            <div class="card stat"><div class="stat-label">Suggested invest</div><div class="stat-value" id="psx-alloc">—</div></div>
+            <div class="card stat"><div class="stat-label">Timeframe</div><div class="stat-value" id="psx-timeframe">—</div></div>
+            <div class="card stat"><div class="stat-label">Confidence</div><div class="stat-value" id="psx-confidence">—</div></div>
+            <div class="card stat"><div class="stat-label">P(up) 6mo</div><div class="stat-value" id="psx-prob-up">—</div></div>
+            <div class="card stat"><div class="stat-label">Median 12mo return</div><div class="stat-value" id="psx-med-ret">—</div></div>
+          </div>
+        </div>
+
+        <div class="card pick-controls hidden" id="psx-controls">
+          <div class="card-head"><h2>Interactive projection</h2><span class="muted">Drag to explore hold scenarios in real time</span></div>
+          <div class="pick-control-grid">
+            <label class="pick-control">
+              Hold horizon
+              <div class="pick-range-row">
+                <input type="range" id="psx-horizon-days" min="30" max="730" step="1" value="180" />
+                <output id="psx-horizon-out">6 months</output>
+              </div>
+            </label>
+            <label class="pick-control">
+              Investment amount
+              <div class="pick-range-row">
+                <input type="range" id="psx-invest-pct" min="5" max="85" step="0.5" value="50" />
+                <output id="psx-invest-out">—</output>
+              </div>
+            </label>
+          </div>
+          <div class="cards pick-live-stats">
+            <div class="card stat"><div class="stat-label">Horizon return (median)</div><div class="stat-value" id="psx-live-ret">—</div></div>
+            <div class="card stat"><div class="stat-label">Portfolio (median)</div><div class="stat-value" id="psx-live-port">—</div></div>
+            <div class="card stat"><div class="stat-label">P(profit)</div><div class="stat-value" id="psx-live-prob">—</div></div>
+            <div class="card stat"><div class="stat-label">P(≥ +20%)</div><div class="stat-value" id="psx-live-gain20">—</div></div>
+          </div>
+        </div>
+
+        <div class="grid-2 pick-charts">
+          <div class="card">
+            <div class="card-head"><h2>Portfolio vs hold time (PKR)</h2></div>
+            <p class="muted pick-chart-note">Drag the horizon slider or click the curve.</p>
+            <div class="chart-wrap" style="height:260px"><canvas id="psxCurveChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Return distribution (%)</h2></div>
+            <p class="muted pick-chart-note">Percentile bands at the selected horizon.</p>
+            <div class="chart-wrap" style="height:260px"><canvas id="psxReturnChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Fixed horizons</h2></div>
+          <div class="chart-wrap" style="height:220px"><canvas id="psxPortfolioChart"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Probability snapshot</h2></div>
+          <div id="psx-prob-grid" class="pick-prob-grid"></div>
+          <p id="psx-disclaimer" class="muted" style="margin:12px 0 0"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Research factors</h2></div>
+          <div id="psx-factors" class="pick-factors"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Runners-up</h2><span class="muted" id="psx-scan-meta"></span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="psx-runners-table">
               <thead>
                 <tr><th>#</th><th>Symbol</th><th>Score</th><th>Regime</th><th>Suggested</th><th>Rec</th></tr>
               </thead>
