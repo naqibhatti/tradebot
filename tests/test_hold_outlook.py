@@ -44,6 +44,21 @@ def test_simulate_horizon_percentiles():
     assert out["prob_positive_pct"] is not None
 
 
+def test_build_symbol_pick_outlook():
+    df = _daily_df()
+    report = analyze_coin(df, "TEST/USDT")
+    from backend.analysis.hold_outlook import build_symbol_pick_outlook
+
+    class FakeMD:
+        def fetch_ohlcv(self, symbol, timeframe, limit=400):
+            return df
+
+    out = build_symbol_pick_outlook(FakeMD(), "TEST/USDT", equity=2000)
+    assert out["ok"] is True
+    assert out["pick"]["symbol"] == "TEST/USDT"
+    assert len(out["pick"]["daily_returns"]) >= 40
+
+
 def test_build_pick_outlook_structure():
     df = _daily_df()
     report = analyze_coin(df, "TEST/USDT")

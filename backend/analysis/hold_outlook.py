@@ -253,6 +253,41 @@ def scan_universe_symbols(market_data, *, limit: int = DEFAULT_SCAN_LIMIT) -> Li
     return merged[: max(limit, len(configured))]
 
 
+def build_symbol_pick_outlook(
+    market_data,
+    symbol: str,
+    *,
+    equity: float,
+    timeframe: str = "1d",
+    max_position_pct: Optional[float] = None,
+    bar_limit: int = 400,
+    currency: str = "USD",
+    projection_modes=PROJECTION_MODES,
+    asset_class: str = "crypto",
+) -> Dict:
+    """Full probabilistic outlook for one symbol (runners-up drill-down)."""
+    try:
+        df = market_data.fetch_ohlcv(symbol, timeframe, limit=bar_limit)
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": str(exc)}
+    if len(df) < 210:
+        return {
+            "ok": False,
+            "error": f"{symbol}: need ~210 daily bars for outlook, got {len(df)}",
+        }
+    report = analyze_coin(df, symbol, asset_class=asset_class)
+    pick = build_pick_outlook(
+        df,
+        report,
+        equity,
+        max_position_pct=max_position_pct,
+        currency=currency,
+        projection_modes=projection_modes,
+        asset_class=asset_class,
+    )
+    return {"ok": True, "symbol": symbol, "currency": currency, "pick": pick}
+
+
 def build_daily_pick(
     market_data,
     symbols: Sequence[str],

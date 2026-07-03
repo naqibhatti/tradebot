@@ -290,6 +290,36 @@ def research_daily_pick_simulate(payload: DailyPickSimulate):
     return {"ok": True, "symbol": symbol, "simulation": sim}
 
 
+@router.get("/research/daily-pick/outlook")
+def research_daily_pick_outlook(symbol: str):
+    """Full probabilistic outlook for one symbol without rescanning the universe."""
+    from backend.analysis.hold_outlook import build_symbol_pick_outlook
+
+    symbol = normalize_symbol(symbol)
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        params = profile.as_dict()
+        broker = make_broker(profile.mode)
+        try:
+            prices = get_market_data().fetch_prices(get_settings().symbols)
+            equity = broker.get_account(db, prices).equity
+        except Exception:  # noqa: BLE001
+            equity = float(get_settings().paper_balance)
+
+    tf = params.get("hold_timeframe", "1d")
+    max_pos = float(params.get("max_position_pct") or 85.0)
+    result = build_symbol_pick_outlook(
+        get_market_data(),
+        symbol,
+        equity=equity,
+        timeframe=tf,
+        max_position_pct=max_pos,
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "Outlook failed"))
+    return result
+
+
 @router.post("/research/daily-pick/invest")
 def research_daily_pick_invest(payload: DailyPickInvest):
     """Open a long spot/futures position from the Daily Pick suggestion."""
@@ -471,6 +501,36 @@ def research_psx_daily_pick_simulate(payload: DailyPickSimulate):
         leverage=1.0,
     )
     return {"ok": True, "symbol": symbol, "currency": "PKR", "simulation": sim}
+
+
+@router.get("/research/psx/daily-pick/outlook")
+def research_psx_daily_pick_outlook(symbol: str):
+    """Full PSX probabilistic outlook for one ticker without rescanning the universe."""
+    from backend.analysis.hold_outlook import PSX_PROJECTION_MODES, build_symbol_pick_outlook
+    from backend.data.psx_market_data import get_psx_market_data
+    from backend.data.psx_symbols import normalize_psx_symbol
+
+    symbol = normalize_psx_symbol(symbol)
+    settings = get_settings()
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        params = profile.as_dict()
+
+    equity = float(settings.psx_paper_balance)
+    max_pos = float(params.get("max_position_pct") or 85.0)
+    result = build_symbol_pick_outlook(
+        get_psx_market_data(),
+        symbol,
+        equity=equity,
+        timeframe="1d",
+        max_position_pct=max_pos,
+        currency="PKR",
+        projection_modes=PSX_PROJECTION_MODES,
+        asset_class="equity",
+    )
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "Outlook failed"))
+    return result
 
 
 @router.get("/validate")

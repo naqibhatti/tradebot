@@ -167,7 +167,8 @@ body {
   border-bottom: 1px solid var(--border); position: sticky; top: 0; background: var(--bg-2);
 }
 .tbl td { padding: 10px; border-bottom: 1px solid rgba(38,49,73,.5); }
-.tbl tbody tr:hover { background: rgba(59,130,246,.06); }
+.tbl tbody tr.pick-runner-row { cursor: pointer; }
+.tbl tbody tr.pick-runner-row:hover td { color: var(--accent-2); }
 .tbl .empty { text-align: center; color: var(--muted); padding: 24px; }
 .row-click { cursor: pointer; }
 .row-click.selected { background: rgba(59,130,246,.14); }

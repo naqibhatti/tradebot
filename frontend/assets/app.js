@@ -1968,34 +1968,23 @@
     `).join("");
   }
 
-  function renderPickRunners(runners, scan) {
-    const tbody = $("#pick-runners-table tbody");
-    if (!tbody) return;
-    if (!runners?.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
-      return;
-    }
-    tbody.innerHTML = runners.map((r, i) => `
-      <tr>
-        <td>${i + 2}</td>
-        <td><b>${r.symbol}</b></td>
-        <td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td>
-        <td>${r.regime || "—"}</td>
-        <td>${fmtMoney(r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td>
-        <td>${recLabel(r.recommendation)}</td>
-      </tr>
-    `).join("");
-    const meta = $("#pick-scan-meta");
-    if (meta && scan) meta.textContent = `${scan.symbols_scored}/${scan.symbols_requested} scored`;
+  function pickToRunnerSummary(pick) {
+    const alloc = pick.allocation || {};
+    return {
+      symbol: pick.symbol,
+      composite_score: pick.composite_score,
+      recommendation: pick.recommendation,
+      price: pick.price,
+      regime: pick.regime,
+      factors: pick.factors,
+      confidence: pick.confidence,
+      suggested_amount: alloc.suggested_amount ?? alloc.suggested_usd,
+      suggested_usd: alloc.suggested_usd ?? alloc.suggested_amount,
+      suggested_pct: alloc.suggested_pct,
+    };
   }
 
-  function renderDailyPick(data) {
-    if (!data?.ok) {
-      toast(data?.error || "Daily pick scan failed", "error");
-      return;
-    }
-    pickState = { ...data };
-    const pick = data.pick || {};
+  function renderPickDetail(pick) {
     const alloc = pick.allocation || {};
     $("#pick-hero")?.classList.remove("hidden");
     $("#pick-controls")?.classList.remove("hidden");
@@ -2031,20 +2020,86 @@
     $("#pick-med-ret").textContent = h12?.return_pct?.p50 != null
       ? signedPct(h12.return_pct.p50)
       : "—";
-    $("#pick-generated").textContent = data.generated_at
-      ? "Updated " + dateTimeOf(data.generated_at)
-      : "";
-    $("#pick-disclaimer").textContent = data.disclaimer || "";
     renderPickCharts(pick);
     renderPickProbGrid(pick);
     renderPickFactors(pick.factors);
-    renderPickRunners(data.runners_up, data.scan);
     requestAnimationFrame(() => {
       try {
         updatePickInvestmentDisplay();
         rebuildPickCurve();
       } catch (e) { console.warn("Pick curve:", e); }
     });
+  }
+
+  function renderPickRunners(runners, scan) {
+    const tbody = $("#pick-runners-table tbody");
+    if (!tbody) return;
+    if (!runners?.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = runners.map((r, i) => `
+      <tr class="row-click pick-runner-row" data-symbol="${escapeHtml(r.symbol)}" title="View full outlook for ${escapeHtml(r.symbol)}">
+        <td>${i + 2}</td>
+        <td><b>${escapeHtml(r.symbol)}</b></td>
+        <td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td>
+        <td>${r.regime || "—"}</td>
+        <td>${fmtMoney(r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td>
+        <td>${recLabel(r.recommendation)}</td>
+      </tr>
+    `).join("");
+    const meta = $("#pick-scan-meta");
+    if (meta && scan) meta.textContent = `${scan.symbols_scored}/${scan.symbols_requested} scored · click a row for details`;
+  }
+
+  async function selectCryptoPickRunner(runner) {
+    if (!pickState?.pick || runner.symbol === pickState.pick.symbol) return;
+    const status = $("#pick-status");
+    if (status) status.textContent = `Loading ${runner.symbol}…`;
+    try {
+      const res = await api(`/research/daily-pick/outlook?symbol=${encodeURIComponent(runner.symbol)}`);
+      if (!res.ok) throw new Error(res.error || "Outlook failed");
+      const prev = pickState.pick;
+      const runners = (pickState.runners_up || []).filter((r) => r.symbol !== runner.symbol);
+      if (prev) runners.push(pickToRunnerSummary(prev));
+      runners.sort((a, b) => (b.composite_score || 0) - (a.composite_score || 0));
+      pickState.pick = res.pick;
+      pickState.runners_up = runners;
+      renderPickDetail(res.pick);
+      renderPickRunners(pickState.runners_up, pickState.scan);
+      $("#pick-hero")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (status) status.textContent = `Viewing ${runner.symbol}`;
+    } catch (e) {
+      if (status) status.textContent = "";
+      toast("Could not load outlook: " + e.message, "error");
+    }
+  }
+
+  function bindPickRunnersTable() {
+    const tbody = $("#pick-runners-table tbody");
+    if (!tbody || tbody.dataset.bound) return;
+    tbody.dataset.bound = "1";
+    tbody.addEventListener("click", (e) => {
+      const row = e.target.closest("tr.pick-runner-row");
+      if (!row) return;
+      const runner = (pickState?.runners_up || []).find((r) => r.symbol === row.dataset.symbol);
+      if (runner) selectCryptoPickRunner(runner);
+    });
+  }
+  bindPickRunnersTable();
+
+  function renderDailyPick(data) {
+    if (!data?.ok) {
+      toast(data?.error || "Daily pick scan failed", "error");
+      return;
+    }
+    pickState = { ...data };
+    $("#pick-generated").textContent = data.generated_at
+      ? "Updated " + dateTimeOf(data.generated_at)
+      : "";
+    $("#pick-disclaimer").textContent = data.disclaimer || "";
+    renderPickDetail(data.pick || {});
+    renderPickRunners(data.runners_up, data.scan);
   }
 
   async function investDailyPick(tradeMode) {
@@ -2256,10 +2311,21 @@
     }
   }
 
-  function renderPsxDailyPick(data) {
-    if (!data?.ok) { toast(data?.error || "PSX scan failed", "error"); return; }
-    psxPickState = { ...data };
-    const pick = data.pick || {};
+  function renderPsxProbGrid(pick) {
+    const grid = $("#psx-prob-grid");
+    if (!grid) return;
+    const baseInv = pick.allocation?.suggested_amount || pick.allocation?.suggested_usd || 0;
+    const ctrl = psxGetControls();
+    const horizons = scaleHorizonsForInvestment(pick.horizons || [], baseInv, ctrl.investment);
+    grid.innerHTML = horizons.map((h) => `
+      <div class="pick-prob-card"><h3>${h.label}</h3>
+        <div class="pick-prob-row"><span>Chance of profit</span><b>${h.prob_positive_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Chance ≥ +20%</span><b>${h.prob_gain_20_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Median portfolio</span><b>${h.portfolio_usd?.p50 != null ? fmtPkr(h.portfolio_usd.p50) : "—"}</b></div>
+      </div>`).join("");
+  }
+
+  function renderPsxPickDetail(pick) {
     const alloc = pick.allocation || {};
     $("#psx-hero")?.classList.remove("hidden");
     $("#psx-controls")?.classList.remove("hidden");
@@ -2275,7 +2341,10 @@
     $("#psx-symbol").textContent = pick.symbol || "—";
     $("#psx-score").textContent = pick.composite_score != null ? pick.composite_score.toFixed(1) : "—";
     const recEl = $("#psx-rec");
-    if (recEl) { recEl.textContent = recLabel(pick.recommendation); recEl.className = "pick-rec-pill " + (pick.recommendation || "").replace(/_/g, "-"); }
+    if (recEl) {
+      recEl.textContent = recLabel(pick.recommendation);
+      recEl.className = "pick-rec-pill " + (pick.recommendation || "").replace(/_/g, "-");
+    }
     $("#psx-price").textContent = pick.price != null ? fmtPkr(pick.price) : "—";
     const amt = alloc.suggested_amount ?? alloc.suggested_usd;
     $("#psx-alloc").textContent = amt != null ? `${fmtPkr(amt)} (${alloc.suggested_pct}% of ${fmtPkr(alloc.equity)})` : "—";
@@ -2285,33 +2354,80 @@
     const h12 = (pick.horizons || []).find((h) => h.label === "12 months");
     $("#psx-prob-up").textContent = h6?.prob_positive_pct != null ? h6.prob_positive_pct + "%" : "—";
     $("#psx-med-ret").textContent = h12?.return_pct?.p50 != null ? signedPct(h12.return_pct.p50) : "—";
-    $("#psx-generated").textContent = data.generated_at ? "Updated " + dateTimeOf(data.generated_at) : "";
-    $("#psx-disclaimer").textContent = (data.disclaimer || "") + " PSX data via official PSX Data Portal; research only.";
     renderPsxPickCharts(pick);
-    const grid = $("#psx-prob-grid");
-    if (grid) {
-      grid.innerHTML = (pick.horizons || []).map((h) => `
-        <div class="pick-prob-card"><h3>${h.label}</h3>
-          <div class="pick-prob-row"><span>Chance of profit</span><b>${h.prob_positive_pct ?? "—"}%</b></div>
-          <div class="pick-prob-row"><span>Chance ≥ +20%</span><b>${h.prob_gain_20_pct ?? "—"}%</b></div>
-          <div class="pick-prob-row"><span>Median portfolio</span><b>${h.portfolio_usd?.p50 != null ? fmtPkr(h.portfolio_usd.p50) : "—"}</b></div>
-        </div>`).join("");
-    }
+    renderPsxProbGrid(pick);
     renderPickFactorsInto($("#psx-factors"), pick.factors);
-    const tbody = $("#psx-runners-table tbody");
-    if (tbody) {
-      tbody.innerHTML = (data.runners_up || []).length
-        ? data.runners_up.map((r, i) => `<tr><td>${i + 2}</td><td><b>${r.symbol}</b></td><td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td><td>${r.regime || "—"}</td><td>${fmtPkr(r.suggested_amount ?? r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td><td>${recLabel(r.recommendation)}</td></tr>`).join("")
-        : `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
-    }
-    const meta = $("#psx-scan-meta");
-    if (meta && data.scan) meta.textContent = `${data.scan.symbols_scored}/${data.scan.symbols_requested} scored`;
     requestAnimationFrame(() => {
       try {
         updatePsxInvestmentDisplay();
         rebuildPsxCurve();
       } catch (e) { console.warn("PSX curve:", e); }
     });
+  }
+
+  function renderPsxRunners(runners, scan) {
+    const tbody = $("#psx-runners-table tbody");
+    if (!tbody) return;
+    if (!runners?.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = runners.map((r, i) => `
+      <tr class="row-click pick-runner-row" data-symbol="${escapeHtml(r.symbol)}" title="View full outlook for ${escapeHtml(r.symbol)}">
+        <td>${i + 2}</td>
+        <td><b>${escapeHtml(r.symbol)}</b></td>
+        <td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td>
+        <td>${r.regime || "—"}</td>
+        <td>${fmtPkr(r.suggested_amount ?? r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td>
+        <td>${recLabel(r.recommendation)}</td>
+      </tr>`).join("");
+    const meta = $("#psx-scan-meta");
+    if (meta && scan) meta.textContent = `${scan.symbols_scored}/${scan.symbols_requested} scored · click a row for details`;
+  }
+
+  async function selectPsxPickRunner(runner) {
+    if (!psxPickState?.pick || runner.symbol === psxPickState.pick.symbol) return;
+    const status = $("#psx-status");
+    if (status) status.textContent = `Loading ${runner.symbol}…`;
+    try {
+      const res = await api(`/research/psx/daily-pick/outlook?symbol=${encodeURIComponent(runner.symbol)}`);
+      if (!res.ok) throw new Error(res.error || "Outlook failed");
+      const prev = psxPickState.pick;
+      const runners = (psxPickState.runners_up || []).filter((r) => r.symbol !== runner.symbol);
+      if (prev) runners.push(pickToRunnerSummary(prev));
+      runners.sort((a, b) => (b.composite_score || 0) - (a.composite_score || 0));
+      psxPickState.pick = res.pick;
+      psxPickState.runners_up = runners;
+      renderPsxPickDetail(res.pick);
+      renderPsxRunners(psxPickState.runners_up, psxPickState.scan);
+      $("#psx-hero")?.scrollIntoView({ behavior: "smooth", block: "start" });
+      if (status) status.textContent = `Viewing ${runner.symbol}`;
+    } catch (e) {
+      if (status) status.textContent = "";
+      toast("Could not load outlook: " + e.message, "error");
+    }
+  }
+
+  function bindPsxRunnersTable() {
+    const tbody = $("#psx-runners-table tbody");
+    if (!tbody || tbody.dataset.bound) return;
+    tbody.dataset.bound = "1";
+    tbody.addEventListener("click", (e) => {
+      const row = e.target.closest("tr.pick-runner-row");
+      if (!row) return;
+      const runner = (psxPickState?.runners_up || []).find((r) => r.symbol === row.dataset.symbol);
+      if (runner) selectPsxPickRunner(runner);
+    });
+  }
+  bindPsxRunnersTable();
+
+  function renderPsxDailyPick(data) {
+    if (!data?.ok) { toast(data?.error || "PSX scan failed", "error"); return; }
+    psxPickState = { ...data };
+    $("#psx-generated").textContent = data.generated_at ? "Updated " + dateTimeOf(data.generated_at) : "";
+    $("#psx-disclaimer").textContent = (data.disclaimer || "") + " PSX data via official PSX Data Portal; research only.";
+    renderPsxPickDetail(data.pick || {});
+    renderPsxRunners(data.runners_up, data.scan);
   }
 
   function renderPickFactorsInto(el, factors) {
@@ -2348,7 +2464,10 @@
     if (psxLiveTimer) clearTimeout(psxLiveTimer);
     psxLiveTimer = setTimeout(() => {
       rebuildPsxCurve();
-      if (psxPickState?.pick) renderPsxPickCharts(psxPickState.pick);
+      if (psxPickState?.pick) {
+        renderPsxPickCharts(psxPickState.pick);
+        renderPsxProbGrid(psxPickState.pick);
+      }
     }, 40);
   });
 
