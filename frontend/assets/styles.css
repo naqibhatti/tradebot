@@ -337,3 +337,35 @@ input[type="range"]::-webkit-slider-thumb {
 .trend-help li { margin-bottom: 6px; }
 .trend-stats .stat-value { font-size: 18px; }
 
+/* ---------- Daily Pick ---------- */
+.pick-actions { display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+.pick-hero { margin-bottom: 14px; border: 1px solid rgba(34,197,94,0.25); background: linear-gradient(135deg, rgba(34,197,94,0.08), transparent); }
+.pick-hero-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 14px; }
+.pick-label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; }
+.pick-hero h2 { margin: 4px 0 8px; font-size: 28px; }
+.pick-rec-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(34,197,94,0.15); color: #86efac; text-transform: capitalize; }
+.pick-rec-pill.strong-accumulate { background: rgba(34,197,94,0.22); color: #bbf7d0; }
+.pick-rec-pill.avoid { background: rgba(239,68,68,0.15); color: #fca5a5; }
+.pick-score-wrap { text-align: right; }
+.pick-score { font-size: 42px; font-weight: 700; color: var(--accent-2); line-height: 1; }
+.pick-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.pick-charts { margin-bottom: 14px; }
+.pick-chart-note { margin: 0 0 10px; font-size: 12px; }
+.pick-prob-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.pick-prob-card { background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+.pick-prob-card h3 { margin: 0 0 10px; font-size: 14px; }
+.pick-prob-row { display: flex; justify-content: space-between; gap: 8px; margin-bottom: 6px; font-size: 13px; }
+.pick-factors { display: grid; gap: 10px; }
+.pick-factor { background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px; padding: 10px; }
+.pick-factor-head { display: flex; justify-content: space-between; margin-bottom: 6px; }
+.pick-factor-bar { height: 6px; background: var(--panel); border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
+.pick-factor-bar div { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); }
+.pick-controls { margin-bottom: 14px; }
+.pick-control-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-bottom: 14px; }
+.pick-control { display: flex; flex-direction: column; gap: 8px; font-size: 13px; }
+.pick-range-row { display: flex; align-items: center; gap: 10px; }
+.pick-range-row output { min-width: 88px; text-align: right; font-weight: 600; color: var(--accent-2); }
+.pick-live-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+#pick-invest-live-btn { border-color: rgba(239,68,68,0.45); }
+.pick-curve-marker { position: absolute; pointer-events: none; }
+

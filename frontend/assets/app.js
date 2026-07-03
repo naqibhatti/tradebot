@@ -73,7 +73,7 @@
   // ---------- navigation ----------
   const titles = {
     dashboard: "Dashboard", confidence: "Confidence", trades: "Trades", analytics: "Analytics",
-    listings: "New Listings", calibration: "Calibration", lab: "Strategy Lab", trendai: "Trend AI",
+    listings: "New Listings", calibration: "Calibration", lab: "Strategy Lab", pick: "Daily Pick", trendai: "Trend AI",
   };
   function showView(view) {
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
@@ -86,6 +86,7 @@
     if (view === "listings") loadListings();
     if (view === "calibration") loadSettings();
     if (view === "lab") loadLab();
+    if (view === "pick") loadDailyPick();
     if (view === "trendai") loadTrendAi();
   }
   $$(".nav-item").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
@@ -1621,6 +1622,455 @@
       toast("Hold preset failed: " + e.message, "error");
     }
   });
+
+  // ---------- Daily Pick (long-term hold research) ----------
+  let pickPortfolioChart, pickReturnChart, pickCurveChart;
+  let pickState = null;
+
+  function pickHorizonLabel(days) {
+    days = Math.max(1, Math.round(days));
+    if (days % 30 === 0 && days >= 30) {
+      const m = days / 30;
+      return m + " month" + (m === 1 ? "" : "s");
+    }
+    return days + " days";
+  }
+
+  function pickLeverageFromMode(mode) {
+    if (mode === "leveraged_2x") return 2;
+    if (mode === "leveraged_3x") return 3;
+    return 1;
+  }
+
+  function pickSimSeed(score, days, leverage) {
+    return Math.floor(score * 17 + days + leverage * 1000) % 2147483647;
+  }
+
+  // Seeded RNG (mulberry32) — mirrors backend default_rng seed for client-side live updates.
+  function pickRng(seed) {
+    let t = seed >>> 0;
+    return () => {
+      t += 0x6D2B79F5;
+      let r = Math.imul(t ^ (t >>> 15), 1 | t);
+      r ^= r + Math.imul(r ^ (r >>> 7), 61 | r);
+      return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  function simulatePickHorizon(rets, investment, horizonDays, score, leverage, nSims) {
+    investment = Math.max(0, Number(investment) || 0);
+    horizonDays = Math.max(1, Math.round(horizonDays));
+    leverage = Math.max(1, Number(leverage) || 1);
+    const clean = (rets || []).filter((x) => Number.isFinite(x));
+    if (clean.length < 40 || investment <= 0) return null;
+
+    const sims = nSims || 400;
+    const rand = pickRng(pickSimSeed(score, horizonDays, leverage));
+    const tilt = (score - 50) / 5000;
+    const growth = new Float64Array(sims);
+    growth.fill(1);
+
+    for (let s = 0; s < sims; s++) {
+      let g = 1;
+      for (let d = 0; d < horizonDays; d++) {
+        const idx = Math.floor(rand() * clean.length);
+        let day = clean[idx] + tilt;
+        if (leverage > 1) day *= leverage;
+        g *= 1 + day;
+        if (leverage > 1 && g <= 0) { g = 0; break; }
+      }
+      growth[s] = g;
+    }
+
+    const finals = Array.from(growth, (g) => investment * g);
+    const retPct = Array.from(growth, (g) => (g - 1) * 100);
+    finals.sort((a, b) => a - b);
+    retPct.sort((a, b) => a - b);
+    const pct = (arr, p) => arr[Math.min(arr.length - 1, Math.floor((p / 100) * arr.length))];
+
+    return {
+      days: horizonDays,
+      label: pickHorizonLabel(horizonDays),
+      leverage,
+      prob_positive_pct: retPct.filter((r) => r > 0).length / retPct.length * 100,
+      prob_gain_20_pct: retPct.filter((r) => r >= 20).length / retPct.length * 100,
+      prob_gain_50_pct: retPct.filter((r) => r >= 50).length / retPct.length * 100,
+      prob_loss_20_pct: retPct.filter((r) => r <= -20).length / retPct.length * 100,
+      portfolio_usd: {
+        p10: pct(finals, 10), p25: pct(finals, 25), p50: pct(finals, 50),
+        p75: pct(finals, 75), p90: pct(finals, 90),
+      },
+      return_pct: {
+        p10: pct(retPct, 10), p25: pct(retPct, 25), p50: pct(retPct, 50),
+        p75: pct(retPct, 75), p90: pct(retPct, 90),
+      },
+    };
+  }
+
+  function simulatePickCurve(rets, investment, score, leverage, minDays, maxDays, step) {
+    const pts = [];
+    for (let d = minDays; d <= maxDays; d += step) {
+      const sim = simulatePickHorizon(rets, investment, d, score, leverage, 250);
+      if (!sim) continue;
+      pts.push({
+        days: d,
+        label: sim.label,
+        median_usd: sim.portfolio_usd.p50,
+        median_return_pct: sim.return_pct.p50,
+      });
+    }
+    return pts;
+  }
+
+  function getPickControls() {
+    const alloc = pickState?.pick?.allocation || {};
+    const equity = alloc.equity || pickState?.equity || 0;
+    const maxPct = alloc.max_position_pct || 85;
+    const pct = parseFloat($("#pick-invest-pct")?.value || "50");
+    const days = parseInt($("#pick-horizon-days")?.value || "180", 10);
+    const mode = $("#pick-projection-mode")?.value || "spot";
+    const investment = equity * pct / 100;
+    return { equity, maxPct, pct, days, mode, leverage: pickLeverageFromMode(mode), investment };
+  }
+
+  function updatePickLiveProjection() {
+    if (!pickState?.pick?.daily_returns?.length) return;
+    const pick = pickState.pick;
+    const ctrl = getPickControls();
+    const sim = simulatePickHorizon(
+      pick.daily_returns, ctrl.investment, ctrl.days,
+      pick.composite_score || 50, ctrl.leverage, 500,
+    );
+    if (!sim) return;
+
+    const hOut = $("#pick-horizon-out");
+    if (hOut) hOut.textContent = sim.label;
+    const iOut = $("#pick-invest-out");
+    if (iOut) iOut.textContent = fmtMoney(ctrl.investment) + " (" + ctrl.pct.toFixed(1) + "%)";
+
+    $("#pick-live-ret").textContent = signedPct(sim.return_pct.p50);
+    $("#pick-live-port").textContent = fmtMoney(sim.portfolio_usd.p50);
+    $("#pick-live-prob").textContent = sim.prob_positive_pct.toFixed(1) + "%";
+    $("#pick-live-gain20").textContent = sim.prob_gain_20_pct.toFixed(1) + "%";
+
+    if (pickReturnChart) {
+      pickReturnChart.data.labels = ["P10", "P25", "P50", "P75", "P90"];
+      pickReturnChart.data.datasets = [{
+        label: sim.label + " return %",
+        data: [sim.return_pct.p10, sim.return_pct.p25, sim.return_pct.p50, sim.return_pct.p75, sim.return_pct.p90],
+        backgroundColor: ["rgba(239,68,68,0.55)", "rgba(245,158,11,0.55)", "rgba(34,197,94,0.75)", "rgba(59,130,246,0.55)", "rgba(59,130,246,0.75)"],
+      }];
+      pickReturnChart.update("none");
+    }
+
+    if (pickCurveChart && pickState.curvePoints) {
+      const idx = pickState.curvePoints.findIndex((p) => p.days >= ctrl.days);
+      pickCurveChart.options.plugins = pickCurveChart.options.plugins || {};
+      pickCurveChart.options.plugins.annotation = undefined;
+      pickCurveChart.update("none");
+      if (pickCurveChart.data.datasets[1]) {
+        pickCurveChart.data.datasets[1].data = pickState.curvePoints.map((p) =>
+          p.days === ctrl.days ? p.median_usd : null,
+        );
+        pickCurveChart.update("none");
+      }
+    }
+
+    pickState.liveSim = sim;
+    pickState.controls = ctrl;
+  }
+
+  function rebuildPickCurve() {
+    if (!pickState?.pick?.daily_returns?.length) return;
+    const pick = pickState.pick;
+    const ctrl = getPickControls();
+    pickState.curvePoints = simulatePickCurve(
+      pick.daily_returns, ctrl.investment, pick.composite_score || 50,
+      ctrl.leverage, 30, 730, 15,
+    );
+    initPickCharts();
+    if (pickCurveChart) {
+      pickCurveChart.data.labels = pickState.curvePoints.map((p) => p.label);
+      pickCurveChart.data.datasets = [
+        {
+          label: "Median portfolio",
+          data: pickState.curvePoints.map((p) => p.median_usd),
+          borderColor: "rgba(34,197,94,0.9)",
+          backgroundColor: "rgba(34,197,94,0.12)",
+          fill: true,
+          tension: 0.25,
+          pointRadius: 0,
+        },
+        {
+          label: "Selected horizon",
+          data: pickState.curvePoints.map((p) => (p.days === ctrl.days ? p.median_usd : null)),
+          pointRadius: 6,
+          pointBackgroundColor: "#f59e0b",
+          showLine: false,
+        },
+      ];
+      pickCurveChart.update();
+    }
+    updatePickLiveProjection();
+  }
+
+  function recLabel(rec) {
+    return (rec || "").replace(/_/g, " ");
+  }
+
+  function initPickCharts() {
+    const pctx = $("#pickPortfolioChart")?.getContext("2d");
+    const rctx = $("#pickReturnChart")?.getContext("2d");
+    const cctx = $("#pickCurveChart")?.getContext("2d");
+    const baseOpts = {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: true, labels: { boxWidth: 12, font: { size: 11 } } } },
+      scales: { x: { ticks: { maxTicksLimit: 8 } } },
+    };
+    if (!pickPortfolioChart && pctx) {
+      pickPortfolioChart = new Chart(pctx, {
+        type: "bar",
+        data: { labels: [], datasets: [] },
+        options: { ...baseOpts, scales: { ...baseOpts.scales, y: { ticks: { callback: (v) => "$" + v.toLocaleString() } } } },
+      });
+    }
+    if (!pickReturnChart && rctx) {
+      pickReturnChart = new Chart(rctx, {
+        type: "bar",
+        data: { labels: [], datasets: [] },
+        options: { ...baseOpts, scales: { ...baseOpts.scales, y: { ticks: { callback: (v) => v + "%" } } } },
+      });
+    }
+    if (!pickCurveChart && cctx) {
+      pickCurveChart = new Chart(cctx, {
+        type: "line",
+        data: { labels: [], datasets: [] },
+        options: {
+          ...baseOpts,
+          interaction: { mode: "index", intersect: false },
+          scales: {
+            x: { ticks: { maxTicksLimit: 10 } },
+            y: { ticks: { callback: (v) => "$" + Number(v).toLocaleString() } },
+          },
+          onClick: (evt, elements) => {
+            if (!elements.length || !pickState?.curvePoints) return;
+            const idx = elements[0].index;
+            const pt = pickState.curvePoints[idx];
+            if (!pt) return;
+            const slider = $("#pick-horizon-days");
+            if (slider) {
+              slider.value = String(pt.days);
+              updatePickLiveProjection();
+              rebuildPickCurveMarker();
+            }
+          },
+        },
+      });
+    }
+  }
+
+  function rebuildPickCurveMarker() {
+    if (!pickCurveChart || !pickState?.curvePoints) return;
+    const ctrl = getPickControls();
+    pickCurveChart.data.datasets[1] = {
+      label: "Selected horizon",
+      data: pickState.curvePoints.map((p) => (p.days === ctrl.days ? p.median_usd : null)),
+      pointRadius: 6,
+      pointBackgroundColor: "#f59e0b",
+      showLine: false,
+    };
+    pickCurveChart.update("none");
+  }
+
+  function renderPickCharts(pick) {
+    initPickCharts();
+    const mode = $("#pick-projection-mode")?.value || "spot";
+    const horizons = (pick.projections && pick.projections[mode]) || pick.horizons || [];
+    const labels = horizons.map((h) => h.label);
+    if (pickPortfolioChart) {
+      pickPortfolioChart.data.labels = labels;
+      pickPortfolioChart.data.datasets = [
+        { label: "P10", data: horizons.map((h) => h.portfolio_usd?.p10), backgroundColor: "rgba(239,68,68,0.55)" },
+        { label: "P50 (median)", data: horizons.map((h) => h.portfolio_usd?.p50), backgroundColor: "rgba(34,197,94,0.75)" },
+        { label: "P90", data: horizons.map((h) => h.portfolio_usd?.p90), backgroundColor: "rgba(59,130,246,0.55)" },
+      ];
+      pickPortfolioChart.update();
+    }
+  }
+
+  function renderPickProbGrid(pick) {
+    const grid = $("#pick-prob-grid");
+    if (!grid) return;
+    const mode = $("#pick-projection-mode")?.value || "spot";
+    const horizons = (pick.projections && pick.projections[mode]) || pick.horizons || [];
+    const modeLabel = mode === "spot" ? "Spot" : mode.replace("leveraged_", "") + " leverage";
+    grid.innerHTML = horizons.map((h) => `
+      <div class="pick-prob-card">
+        <h3>${h.label} <small class="muted">(${modeLabel})</small></h3>
+        <div class="pick-prob-row"><span>Chance of profit</span><b>${h.prob_positive_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Chance ≥ +20%</span><b>${h.prob_gain_20_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Chance ≥ +50%</span><b>${h.prob_gain_50_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Chance ≤ −20%</span><b class="neg">${h.prob_loss_20_pct ?? "—"}%</b></div>
+        <div class="pick-prob-row"><span>Median portfolio</span><b>${h.portfolio_usd?.p50 != null ? fmtMoney(h.portfolio_usd.p50) : "—"}</b></div>
+      </div>
+    `).join("");
+  }
+
+  function renderPickFactors(factors) {
+    const el = $("#pick-factors");
+    if (!el) return;
+    el.innerHTML = (factors || []).map((f) => `
+      <div class="pick-factor">
+        <div class="pick-factor-head"><span>${f.name}</span><b>${f.score?.toFixed?.(1) ?? f.score}</b></div>
+        <div class="pick-factor-bar"><div style="width:${Math.min(100, f.score || 0)}%"></div></div>
+        <div class="muted">${escapeHtml(f.detail || "")}</div>
+      </div>
+    `).join("");
+  }
+
+  function renderPickRunners(runners, scan) {
+    const tbody = $("#pick-runners-table tbody");
+    if (!tbody) return;
+    if (!runners?.length) {
+      tbody.innerHTML = `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = runners.map((r, i) => `
+      <tr>
+        <td>${i + 2}</td>
+        <td><b>${r.symbol}</b></td>
+        <td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td>
+        <td>${r.regime || "—"}</td>
+        <td>${fmtMoney(r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td>
+        <td>${recLabel(r.recommendation)}</td>
+      </tr>
+    `).join("");
+    const meta = $("#pick-scan-meta");
+    if (meta && scan) meta.textContent = `${scan.symbols_scored}/${scan.symbols_requested} scored`;
+  }
+
+  function renderDailyPick(data) {
+    if (!data?.ok) {
+      toast(data?.error || "Daily pick scan failed", "error");
+      return;
+    }
+    pickState = { ...data };
+    const pick = data.pick || {};
+    const alloc = pick.allocation || {};
+    $("#pick-hero")?.classList.remove("hidden");
+    $("#pick-controls")?.classList.remove("hidden");
+    $("#pick-invest-demo-btn")?.classList.remove("hidden");
+    $("#pick-invest-live-btn")?.classList.remove("hidden");
+
+    const investSlider = $("#pick-invest-pct");
+    if (investSlider && alloc.suggested_pct != null) {
+      investSlider.max = String(alloc.max_position_pct || 85);
+      investSlider.value = String(alloc.suggested_pct);
+    }
+    const tf = pick.timeframe || {};
+    const defaultDays = Math.round(((tf.months_min || 6) + (tf.months_max || 12)) / 2 * 30);
+    const horizonSlider = $("#pick-horizon-days");
+    if (horizonSlider) horizonSlider.value = String(Math.min(730, Math.max(30, defaultDays)));
+
+    $("#pick-symbol").textContent = pick.symbol || "—";
+    $("#pick-score").textContent = pick.composite_score != null ? pick.composite_score.toFixed(1) : "—";
+    const recEl = $("#pick-rec");
+    if (recEl) {
+      recEl.textContent = recLabel(pick.recommendation);
+      recEl.className = "pick-rec-pill " + (pick.recommendation || "").replace(/_/g, "-");
+    }
+    $("#pick-price").textContent = pick.price != null ? fmtMoney(pick.price) : "—";
+    $("#pick-alloc").textContent = alloc.suggested_usd != null
+      ? `${fmtMoney(alloc.suggested_usd)} (${alloc.suggested_pct}% of ${fmtMoney(alloc.equity)})`
+      : "—";
+    $("#pick-timeframe").textContent = pick.timeframe?.label || "—";
+    $("#pick-confidence").textContent = pick.confidence || "—";
+    const h6 = (pick.horizons || []).find((h) => h.label === "6 months");
+    const h12 = (pick.horizons || []).find((h) => h.label === "12 months");
+    $("#pick-prob-up").textContent = h6?.prob_positive_pct != null ? h6.prob_positive_pct + "%" : "—";
+    $("#pick-med-ret").textContent = h12?.return_pct?.p50 != null
+      ? signedPct(h12.return_pct.p50)
+      : "—";
+    $("#pick-generated").textContent = data.generated_at
+      ? "Updated " + dateTimeOf(data.generated_at)
+      : "";
+    $("#pick-disclaimer").textContent = data.disclaimer || "";
+    renderPickCharts(pick);
+    renderPickProbGrid(pick);
+    renderPickFactors(pick.factors);
+    renderPickRunners(data.runners_up, data.scan);
+    rebuildPickCurve();
+  }
+
+  async function investDailyPick(tradeMode) {
+    if (!pickState?.pick?.symbol) {
+      toast("Run a scan first", "error");
+      return;
+    }
+    const pick = pickState.pick;
+    const ctrl = getPickControls();
+    const marketType = ctrl.leverage > 1 ? "futures" : "spot";
+    const modeLabel = tradeMode === "live" ? "LIVE" : "DEMO";
+    const msg = `${modeLabel}: invest ${fmtMoney(ctrl.investment)} in ${pick.symbol} (${marketType}${ctrl.leverage > 1 ? ", " + ctrl.leverage + "x" : ""})?`;
+    if (tradeMode === "live" && !confirm(msg + "\n\nReal money will be used.")) return;
+    if (tradeMode === "demo" && !confirm(msg)) return;
+
+    try {
+      const res = await api("/research/daily-pick/invest", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          symbol: pick.symbol,
+          amount_usd: ctrl.investment,
+          score: pick.composite_score,
+          mode: tradeMode,
+          market_type: marketType,
+          leverage: ctrl.leverage,
+        }),
+      });
+      toast(`${modeLabel}: ${res.action} ${pick.symbol} @ ${fmtMoney(res.amount_usd)}`, "success");
+      refreshAll();
+    } catch (e) {
+      toast("Invest failed: " + e.message, "error");
+    }
+  }
+
+  async function loadDailyPick(force) {
+    const status = $("#pick-status");
+    if (status) status.textContent = "Scanning KuCoin universe…";
+    try {
+      const url = "/research/daily-pick?limit=120" + (force ? "&refresh=true" : "");
+      const data = await api(url);
+      renderDailyPick(data);
+      if (status) status.textContent = "Scan complete";
+    } catch (e) {
+      if (status) status.textContent = "";
+      toast("Daily pick: " + e.message, "error");
+    }
+  }
+
+  $("#pick-refresh-btn")?.addEventListener("click", () => loadDailyPick(true));
+  $("#pick-invest-demo-btn")?.addEventListener("click", () => investDailyPick("demo"));
+  $("#pick-invest-live-btn")?.addEventListener("click", () => investDailyPick("live"));
+
+  let pickLiveTimer = null;
+  function schedulePickLiveUpdate() {
+    if (pickLiveTimer) clearTimeout(pickLiveTimer);
+    pickLiveTimer = setTimeout(() => {
+      rebuildPickCurve();
+      if (pickState?.pick) {
+        renderPickCharts(pickState.pick);
+        renderPickProbGrid(pickState.pick);
+      }
+    }, 40);
+  }
+  $("#pick-horizon-days")?.addEventListener("input", () => {
+    updatePickLiveProjection();
+    rebuildPickCurveMarker();
+  });
+  $("#pick-invest-pct")?.addEventListener("input", schedulePickLiveUpdate);
+  $("#pick-projection-mode")?.addEventListener("change", schedulePickLiveUpdate);
 
   // ---------- Trend AI ----------
   let trendReturnChart, trendProbChart, trendErrorChart, trendPollTimer;

@@ -140,3 +140,20 @@ class TrendTrainRequest(BaseModel):
     symbol: str = Field(default="BTC/USDT")
     timeframe: str = Field(default="1m", pattern="^(1m|3m|5m|15m|30m|1h|4h)$")
     days: int = Field(default=1095, ge=30, le=1095)
+
+
+class DailyPickSimulate(BaseModel):
+    symbol: str = Field(min_length=6, max_length=32)
+    horizon_days: int = Field(default=180, ge=30, le=730)
+    investment_usd: float = Field(gt=0, le=10_000_000)
+    score: float = Field(default=50.0, ge=0, le=100)
+    leverage: float = Field(default=1.0, ge=1, le=10)
+
+
+class DailyPickInvest(BaseModel):
+    symbol: str = Field(min_length=6, max_length=32)
+    amount_usd: Optional[float] = Field(default=None, gt=0, le=10_000_000)
+    score: Optional[float] = Field(default=None, ge=0, le=100)
+    mode: Optional[str] = Field(default=None, pattern="^(demo|live)$")
+    market_type: Optional[str] = Field(default="spot", pattern="^(spot|futures)$")
+    leverage: Optional[float] = Field(default=1.0, ge=1, le=10)

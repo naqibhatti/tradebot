@@ -23,6 +23,8 @@ from backend.api.schemas import (
     PresetSave,
     SettingsUpdate,
     TrendTrainRequest,
+    DailyPickInvest,
+    DailyPickSimulate,
 )
 from backend.config import get_settings
 from backend.data.kucoin_listings import fetch_upcoming_kucoin_listings
@@ -215,6 +217,193 @@ def research_rank():
         "timeframe": tf,
         "symbols": [r.as_dict() for r in ranked],
         "top_pick": ranked[0].as_dict() if ranked else None,
+    }
+
+
+_daily_pick_cache: dict = {"at": 0.0, "key": "", "data": None}
+_DAILY_PICK_TTL = 3600.0
+
+
+@router.get("/research/daily-pick")
+def research_daily_pick(limit: int = 120, refresh: bool = False):
+    """Scan KuCoin USDT universe, rank for long-term hold, return probabilistic daily pick."""
+    import time
+
+    from backend.analysis.hold_outlook import build_daily_pick, scan_universe_symbols
+
+    limit = max(20, min(int(limit), 120))
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        params = profile.as_dict()
+        broker = make_broker(profile.mode)
+        try:
+            prices = get_market_data().fetch_prices(get_settings().symbols)
+            equity = broker.get_account(db, prices).equity
+        except Exception:  # noqa: BLE001
+            equity = float(get_settings().paper_balance)
+
+    tf = params.get("hold_timeframe", "1d")
+    max_pos = float(params.get("max_position_pct") or 85.0)
+    cache_key = f"{limit}:{tf}:{round(equity, 2)}:{max_pos}"
+    now = time.time()
+    if (
+        not refresh
+        and _daily_pick_cache.get("data")
+        and _daily_pick_cache.get("key") == cache_key
+        and now - float(_daily_pick_cache.get("at") or 0) < _DAILY_PICK_TTL
+    ):
+        return _daily_pick_cache["data"]
+
+    market = get_market_data()
+    symbols = scan_universe_symbols(market, limit=limit)
+    result = build_daily_pick(
+        market,
+        symbols,
+        equity=equity,
+        timeframe=tf,
+        max_position_pct=max_pos,
+    )
+    _daily_pick_cache.update({"at": now, "key": cache_key, "data": result})
+    return result
+
+
+@router.post("/research/daily-pick/simulate")
+def research_daily_pick_simulate(payload: DailyPickSimulate):
+    """Re-run probabilistic outlook for a custom horizon without rescanning the universe."""
+    from backend.analysis.hold_outlook import simulate_horizon
+
+    symbol = normalize_symbol(payload.symbol)
+    market = get_market_data()
+    try:
+        df = market.fetch_ohlcv(symbol, "1d", limit=400)
+    except Exception as exc:  # noqa: BLE001
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    rets = df["close"].pct_change().replace([float("inf"), float("-inf")], float("nan")).dropna().to_numpy()
+    sim = simulate_horizon(
+        rets,
+        payload.investment_usd,
+        payload.horizon_days,
+        score=payload.score,
+        leverage=payload.leverage,
+    )
+    return {"ok": True, "symbol": symbol, "simulation": sim}
+
+
+@router.post("/research/daily-pick/invest")
+def research_daily_pick_invest(payload: DailyPickInvest):
+    """Open a long spot/futures position from the Daily Pick suggestion."""
+    from backend.trading.calibration import LONG_TERM_HOLD_PRESET
+
+    symbol = normalize_symbol(payload.symbol)
+    market_type = payload.market_type or "spot"
+    leverage = max(1.0, float(payload.leverage or 1.0))
+    if market_type == "spot":
+        leverage = 1.0
+
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        params = profile.as_dict()
+        mode = payload.mode or profile.mode
+
+        if mode == "live" and not get_settings().has_live_credentials:
+            raise HTTPException(status_code=400, detail="Live credentials required")
+        if mode == "live" and params.get("live_read_only"):
+            raise HTTPException(status_code=403, detail="Live read-only — entries blocked")
+
+        broker = make_broker(mode)
+        market = get_market_data()
+        try:
+            prices = market.fetch_prices(get_settings().symbols)
+            price = prices.get(symbol) or market.fetch_ticker_price(symbol)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(status_code=400, detail=f"Price unavailable: {exc}") from exc
+
+        equity = broker.get_account(db, {symbol: price}).equity
+        max_pos = float(params.get("max_position_pct") or LONG_TERM_HOLD_PRESET["max_position_pct"])
+        from backend.analysis.hold_outlook import suggested_allocation
+
+        score = float(payload.score) if payload.score is not None else 70.0
+        if payload.score is None and _daily_pick_cache.get("data", {}).get("ok"):
+            pick_sym = _daily_pick_cache["data"].get("pick", {}).get("symbol")
+            if pick_sym and normalize_symbol(pick_sym) == symbol:
+                score = float(_daily_pick_cache["data"]["pick"].get("composite_score") or score)
+        amount = payload.amount_usd
+        if amount is None:
+            amount = suggested_allocation(equity, score, max_position_pct=max_pos)["suggested_usd"]
+        amount = float(amount)
+        if amount <= 0:
+            raise HTTPException(status_code=400, detail="Investment amount must be positive")
+
+        if market_type == "futures":
+            margin = amount
+            notional = margin * leverage
+        else:
+            margin = amount
+            notional = amount
+
+        qty = notional / price if price > 0 else 0.0
+        if qty <= 0:
+            raise HTTPException(status_code=400, detail="Quantity too small")
+
+        stop_pct = float(params.get("stop_loss_pct") or LONG_TERM_HOLD_PRESET["stop_loss_pct"])
+        stop_loss = price * (1.0 - stop_pct / 100.0)
+        take_profit = price * (1.0 + max(0.0, float(params.get("take_profit_pct") or 0.0)) / 100.0)
+
+        max_concurrent = int(params.get("max_concurrent_positions") or 1)
+        active = BrokerBase.active_open_positions(db, mode)
+        existing = BrokerBase.find_open_position(db, mode, symbol, market_type)
+        if existing:
+            position = broker.add_to_position(
+                db,
+                existing,
+                qty=qty,
+                price=price,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                confidence=score,
+                signal_id=None,
+                maker=bool(params.get("use_maker_orders")),
+            )
+            action = "added"
+        elif len(active) >= max_concurrent:
+            syms = ", ".join(p.symbol for p in active)
+            raise HTTPException(
+                status_code=409,
+                detail=f"Max concurrent positions ({max_concurrent}) reached: {syms}. Close one first.",
+            )
+        else:
+            position = broker.open_position(
+                db,
+                symbol=symbol,
+                side="long",
+                qty=qty,
+                price=price,
+                stop_loss=stop_loss,
+                take_profit=take_profit,
+                confidence=score,
+                signal_id=None,
+                market_type=market_type,
+                leverage=leverage,
+                margin=margin,
+                strategy="daily_pick",
+                atr=0.0,
+                maker=bool(params.get("use_maker_orders")),
+            )
+            action = "opened"
+
+    get_engine().mark_capacity_freed()
+    overview = build_overview({symbol: price})
+    return {
+        "ok": True,
+        "action": action,
+        "mode": mode,
+        "symbol": symbol,
+        "amount_usd": round(amount, 2),
+        "market_type": market_type,
+        "leverage": leverage,
+        "position_id": position.id,
+        "overview": overview,
     }
 
 

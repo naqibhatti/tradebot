@@ -26,6 +26,7 @@
         <button class="nav-item" data-view="listings"><span>New Listings</span></button>
         <button class="nav-item" data-view="calibration"><span>Calibration</span></button>
         <button class="nav-item" data-view="lab"><span>Strategy Lab</span></button>
+        <button class="nav-item" data-view="pick"><span>Daily Pick</span></button>
         <button class="nav-item" data-view="trendai"><span>Trend AI</span></button>
       </nav>
       <div class="sidebar-footer">
@@ -707,6 +708,120 @@
                 <tr><th>Time</th><th>Side</th><th>Kind</th><th>Reason</th><th>Price</th><th>Qty</th><th>P&amp;L</th><th>R</th></tr>
               </thead>
               <tbody><tr><td colspan="8" class="empty">No backtest yet</td></tr></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ DAILY PICK VIEW ============ -->
+      <section class="view hidden" id="view-pick">
+        <p class="section-intro">
+          Scans up to <strong>120 liquid KuCoin USDT pairs</strong>, ranks them for long-term hold,
+          and shows a <strong>probabilistic outlook</strong> (not a guarantee) for the top pick.
+        </p>
+
+        <div class="pick-actions">
+          <button id="pick-refresh-btn" class="btn btn-primary">Refresh scan</button>
+          <button id="pick-invest-demo-btn" class="btn btn-secondary hidden" type="button">Invest (Demo)</button>
+          <button id="pick-invest-live-btn" class="btn btn-danger hidden" type="button">Invest (Live)</button>
+          <span id="pick-status" class="save-status"></span>
+          <span id="pick-generated" class="muted"></span>
+        </div>
+
+        <div id="pick-hero" class="card pick-hero hidden">
+          <div class="pick-hero-head">
+            <div>
+              <div class="pick-label">Preferred pick of the day</div>
+              <h2 id="pick-symbol">—</h2>
+              <div id="pick-rec" class="pick-rec-pill">—</div>
+            </div>
+            <div class="pick-score-wrap">
+              <div class="pick-score" id="pick-score">—</div>
+              <div class="muted">research score</div>
+            </div>
+          </div>
+          <div class="cards pick-stats">
+            <div class="card stat"><div class="stat-label">Price</div><div class="stat-value" id="pick-price">—</div></div>
+            <div class="card stat"><div class="stat-label">Suggested invest</div><div class="stat-value" id="pick-alloc">—</div></div>
+            <div class="card stat"><div class="stat-label">Timeframe</div><div class="stat-value" id="pick-timeframe">—</div></div>
+            <div class="card stat"><div class="stat-label">Confidence</div><div class="stat-value" id="pick-confidence">—</div></div>
+            <div class="card stat"><div class="stat-label">P(up) 6mo</div><div class="stat-value" id="pick-prob-up">—</div></div>
+            <div class="card stat"><div class="stat-label">Median 12mo return</div><div class="stat-value" id="pick-med-ret">—</div></div>
+          </div>
+        </div>
+
+        <div class="card pick-controls hidden" id="pick-controls">
+          <div class="card-head"><h2>Interactive projection</h2><span class="muted">Drag to explore scenarios in real time</span></div>
+          <div class="pick-control-grid">
+            <label class="pick-control">
+              Hold horizon
+              <div class="pick-range-row">
+                <input type="range" id="pick-horizon-days" min="30" max="730" step="1" value="180" />
+                <output id="pick-horizon-out">6 months</output>
+              </div>
+            </label>
+            <label class="pick-control">
+              Investment amount
+              <div class="pick-range-row">
+                <input type="range" id="pick-invest-pct" min="5" max="85" step="0.5" value="50" />
+                <output id="pick-invest-out">—</output>
+              </div>
+            </label>
+            <label class="pick-control">
+              Projection mode
+              <select id="pick-projection-mode" class="select">
+                <option value="spot">Spot (1×)</option>
+                <option value="leveraged_2x">Leveraged 2×</option>
+                <option value="leveraged_3x">Leveraged 3×</option>
+              </select>
+            </label>
+          </div>
+          <div class="cards pick-live-stats" id="pick-live-stats">
+            <div class="card stat"><div class="stat-label">Horizon return (median)</div><div class="stat-value" id="pick-live-ret">—</div></div>
+            <div class="card stat"><div class="stat-label">Portfolio (median)</div><div class="stat-value" id="pick-live-port">—</div></div>
+            <div class="card stat"><div class="stat-label">P(profit)</div><div class="stat-value" id="pick-live-prob">—</div></div>
+            <div class="card stat"><div class="stat-label">P(≥ +20%)</div><div class="stat-value" id="pick-live-gain20">—</div></div>
+          </div>
+        </div>
+
+        <div class="grid-2 pick-charts">
+          <div class="card">
+            <div class="card-head"><h2>Portfolio vs hold time</h2></div>
+            <p class="muted pick-chart-note">Drag the horizon slider — median simulated portfolio for your investment.</p>
+            <div class="chart-wrap" style="height:260px"><canvas id="pickCurveChart"></canvas></div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Return distribution (%)</h2></div>
+            <p class="muted pick-chart-note">Percentile bands at the selected horizon.</p>
+            <div class="chart-wrap" style="height:260px"><canvas id="pickReturnChart"></canvas></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Fixed horizons (spot)</h2></div>
+          <p class="muted pick-chart-note">6 / 9 / 12 month bands — compare to your custom horizon above.</p>
+          <div class="chart-wrap" style="height:220px"><canvas id="pickPortfolioChart"></canvas></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Probability snapshot</h2></div>
+          <div id="pick-prob-grid" class="pick-prob-grid"></div>
+          <p id="pick-disclaimer" class="muted" style="margin:12px 0 0"></p>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Research factors</h2></div>
+          <div id="pick-factors" class="pick-factors"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Runners-up</h2><span class="muted" id="pick-scan-meta"></span></div>
+          <div class="table-wrap">
+            <table class="tbl" id="pick-runners-table">
+              <thead>
+                <tr><th>#</th><th>Symbol</th><th>Score</th><th>Regime</th><th>Suggested</th><th>Rec</th></tr>
+              </thead>
+              <tbody><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
             </table>
           </div>
         </div>
