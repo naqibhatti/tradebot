@@ -19,6 +19,28 @@ def test_risk_blocks_low_confidence():
     assert not d.allowed
 
 
+def test_risk_allows_confidence_above_bypass_threshold():
+    p = SettingsProfile(
+        id=1, signal_threshold=70.0, daily_max_drawdown_pct=15.0,
+        max_trades_per_day=10, max_concurrent_positions=3,
+    )
+    rm = RiskManager(p)
+    d = rm.can_open(
+        confidence=55, equity=10_000, day_start_equity=10_000,
+        open_symbols=set(), trades_today=0, last_trade_time=None, symbol="BTC/USDT",
+    )
+    assert d.allowed
+
+
+def test_high_confidence_bypass_helpers():
+    from backend.trading.engine import TradingEngine
+
+    assert TradingEngine.high_confidence_bypass(51)
+    assert not TradingEngine.high_confidence_bypass(50)
+    assert TradingEngine.confidence_allows_trade(55, 70)
+    assert not TradingEngine.confidence_allows_trade(45, 70)
+
+
 def test_risk_loss_streak_cooldown():
     p = SettingsProfile(id=1, max_consecutive_losses=3)
     rm = RiskManager(p)

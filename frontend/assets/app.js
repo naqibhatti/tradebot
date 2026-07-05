@@ -77,9 +77,15 @@
   // ---------- navigation ----------
   const titles = {
     dashboard: "Dashboard", confidence: "Confidence", trades: "Trades", analytics: "Analytics",
-    listings: "New Listings", calibration: "Calibration", lab: "Strategy Lab", pick: "Daily Pick", psxpick: "PSX Pick", trendai: "Trend AI",
+    listings: "New Listings", calibration: "Calibration", lab: "Strategy Lab", evaluator: "Strategy Assistant",
+    pick: "Daily Pick", psxpick: "PSX Pick", trendai: "Trend AI",
   };
+  let currentView = "dashboard";
+  let evaluatorPollId = null;
+  let evaluatorRunning = false;
+
   function showView(view) {
+    currentView = view;
     $$(".nav-item").forEach((b) => b.classList.toggle("active", b.dataset.view === view));
     $$(".view").forEach((v) => v.classList.add("hidden"));
     $("#view-" + view).classList.remove("hidden");
@@ -90,9 +96,11 @@
     if (view === "listings") loadListings();
     if (view === "calibration") loadSettings();
     if (view === "lab") loadLab();
+    if (view === "evaluator") loadEvaluator();
     if (view === "pick") loadDailyPick();
     if (view === "psxpick") loadPsxDailyPick();
     if (view === "trendai") loadTrendAi();
+    if (view !== "evaluator" && !evaluatorRunning) stopEvaluatorPoll();
   }
   $$(".nav-item").forEach((b) => b.addEventListener("click", () => showView(b.dataset.view)));
 
@@ -1646,6 +1654,176 @@
     return [];
   }
 
+  // ---------- Historical hold backtest (shared crypto + PSX) ----------
+  const HIST_WINDOW_DAYS = { "1m": 30, "3m": 90, "6m": 180, "1y": 365 };
+  const HIST_WINDOW_LABEL = {
+    "1m": "1 month", "3m": "3 months", "6m": "6 months", "1y": "1 year", "all": "max history",
+  };
+  let pickHistChart = null, psxHistChart = null;
+
+  function histWindowLabel(key) { return HIST_WINDOW_LABEL[key] || key; }
+
+  function histPointLabel(t) {
+    const ms = Date.parse(t);
+    if (isFinite(ms)) return new Date(ms).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+    return String(t);
+  }
+
+  function histSlicePoints(points, key) {
+    if (!points || !points.length) return [];
+    if (key === "all") return points.slice();
+    const days = HIST_WINDOW_DAYS[key] || 365;
+    const endMs = Date.parse(points[points.length - 1].t);
+    if (!isFinite(endMs)) return points.slice();
+    const startMs = endMs - days * 86400000;
+    const sliced = points.filter((p) => Date.parse(p.t) >= startMs);
+    return sliced.length >= 2 ? sliced : points.slice();
+  }
+
+  function histResolveWindow(hist) {
+    const sel = hist._sel;
+    if (sel && hist.windows[sel]) return sel;
+    if (hist.primary && hist.windows[hist.primary]) return hist.primary;
+    return Object.keys(hist.windows)[0];
+  }
+
+  function histStatTiles(w, moneyFmt) {
+    const rc = (v) => (v >= 0 ? "pos" : "neg");
+    const sMoney = (v) => (v >= 0 ? "+" : "-") + moneyFmt(Math.abs(v));
+    return `
+      <div class="card stat"><div class="stat-label">Total return</div><div class="stat-value ${rc(w.total_return_pct)}">${signedPct(w.total_return_pct)}</div></div>
+      <div class="card stat"><div class="stat-label">Final value</div><div class="stat-value">${moneyFmt(w.final_value)}</div></div>
+      <div class="card stat"><div class="stat-label">Profit / loss</div><div class="stat-value ${rc(w.profit)}">${sMoney(w.profit)}</div></div>
+      <div class="card stat"><div class="stat-label">CAGR</div><div class="stat-value ${rc(w.cagr_pct)}">${signedPct(w.cagr_pct)}</div></div>
+      <div class="card stat"><div class="stat-label">Max drawdown</div><div class="stat-value neg">${w.max_drawdown_pct.toFixed(2)}%</div></div>
+      <div class="card stat"><div class="stat-label">Sharpe</div><div class="stat-value">${w.sharpe.toFixed(2)}</div></div>`;
+  }
+
+  function histAnalyticsHtml(hist, w, moneyFmt) {
+    const trailing = ["1m", "3m", "6m", "1y"]
+      .filter((k) => hist.windows[k])
+      .map((k) => {
+        const r = hist.windows[k].total_return_pct;
+        return `<div class="pick-prob-row"><span>${k.toUpperCase()}</span><b class="${r >= 0 ? "pos" : "neg"}">${signedPct(r)}</b></div>`;
+      }).join("");
+    return `
+      <div class="pick-prob-card"><h3>Risk</h3>
+        <div class="pick-prob-row"><span>Annualized volatility</span><b>${w.volatility_pct}%</b></div>
+        <div class="pick-prob-row"><span>Sharpe ratio</span><b>${w.sharpe}</b></div>
+        <div class="pick-prob-row"><span>Sortino ratio</span><b>${w.sortino}</b></div>
+        <div class="pick-prob-row"><span>Calmar ratio</span><b>${w.calmar}</b></div>
+        <div class="pick-prob-row"><span>Max drawdown</span><b class="neg">${w.max_drawdown_pct}%</b></div>
+      </div>
+      <div class="pick-prob-card"><h3>Return profile</h3>
+        <div class="pick-prob-row"><span>CAGR</span><b class="${w.cagr_pct >= 0 ? "pos" : "neg"}">${signedPct(w.cagr_pct)}</b></div>
+        <div class="pick-prob-row"><span>Positive days</span><b>${w.positive_days_pct}%</b></div>
+        <div class="pick-prob-row"><span>Best day</span><b class="pos">${signedPct(w.best_day_pct)}</b></div>
+        <div class="pick-prob-row"><span>Worst day</span><b class="neg">${signedPct(w.worst_day_pct)}</b></div>
+        <div class="pick-prob-row"><span>Avg day</span><b class="${w.avg_daily_pct >= 0 ? "pos" : "neg"}">${signedPct(w.avg_daily_pct)}</b></div>
+      </div>
+      <div class="pick-prob-card"><h3>52-week levels</h3>
+        <div class="pick-prob-row"><span>52w high</span><b>${moneyFmt(hist.period_high)}</b></div>
+        <div class="pick-prob-row"><span>52w low</span><b>${moneyFmt(hist.period_low)}</b></div>
+        <div class="pick-prob-row"><span>From high</span><b class="${hist.drawdown_from_high_pct >= 0 ? "pos" : "neg"}">${signedPct(hist.drawdown_from_high_pct)}</b></div>
+      </div>
+      <div class="pick-prob-card"><h3>Trailing returns</h3>
+        ${trailing || '<div class="muted">n/a</div>'}
+      </div>`;
+  }
+
+  function makeHistChart(canvasId, existing, labels, values, unitPrefix) {
+    const ctx = document.getElementById(canvasId)?.getContext("2d");
+    if (!ctx) return existing;
+    if (!existing) {
+      existing = new Chart(ctx, {
+        type: "line",
+        data: { labels: [], datasets: [] },
+        options: {
+          responsive: true, maintainAspectRatio: false,
+          interaction: { mode: "index", intersect: false },
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { maxTicksLimit: 8 } },
+            y: { ticks: { callback: (v) => unitPrefix + Number(v).toLocaleString() } },
+          },
+        },
+      });
+    }
+    const up = values.length && values[values.length - 1] >= values[0];
+    existing.data.labels = labels;
+    existing.data.datasets = [{
+      label: "Hold value",
+      data: values,
+      borderColor: up ? "rgba(34,197,94,0.95)" : "rgba(239,68,68,0.95)",
+      backgroundColor: up ? "rgba(34,197,94,0.12)" : "rgba(239,68,68,0.12)",
+      fill: true, tension: 0.2, pointRadius: 0,
+    }];
+    existing.update("none");
+    return existing;
+  }
+
+  function renderPickHistory(pick) {
+    const hist = pick && pick.history;
+    const card = $("#pick-backtest-card");
+    const anaCard = $("#pick-analytics-card");
+    if (!hist || !hist.windows || !Object.keys(hist.windows).length) {
+      card && card.classList.add("hidden");
+      anaCard && anaCard.classList.add("hidden");
+      return;
+    }
+    card && card.classList.remove("hidden");
+    anaCard && anaCard.classList.remove("hidden");
+    hist._sel = $("#pick-hist-window")?.value || hist.primary || "1y";
+    const key = histResolveWindow(hist);
+    const w = hist.windows[key];
+    const ctrl = getPickControls();
+    const base = hist.base_investment || 0;
+    const ratio = base > 0 ? ctrl.investment / base : 1;
+    const wScaled = { ...w, final_value: w.final_value * ratio, profit: w.profit * ratio };
+    const stats = $("#pick-hist-stats");
+    if (stats) stats.innerHTML = histStatTiles(wScaled, fmtMoney);
+    const pts = histSlicePoints(hist.points, key);
+    const b = pts.length ? pts[0].price : 0;
+    const labels = pts.map((p) => histPointLabel(p.t));
+    const values = pts.map((p) => (b > 0 ? ctrl.investment * p.price / b : 0));
+    pickHistChart = makeHistChart("pickHistChart", pickHistChart, labels, values, "$");
+    const ana = $("#pick-analytics");
+    if (ana) ana.innerHTML = histAnalyticsHtml(hist, w, fmtMoney);
+    const aw = $("#pick-analytics-window");
+    if (aw) aw.textContent = "over " + histWindowLabel(key);
+  }
+
+  function renderPsxHistory(pick) {
+    const hist = pick && pick.history;
+    const card = $("#psx-backtest-card");
+    const anaCard = $("#psx-analytics-card");
+    if (!hist || !hist.windows || !Object.keys(hist.windows).length) {
+      card && card.classList.add("hidden");
+      anaCard && anaCard.classList.add("hidden");
+      return;
+    }
+    card && card.classList.remove("hidden");
+    anaCard && anaCard.classList.remove("hidden");
+    hist._sel = $("#psx-hist-window")?.value || hist.primary || "1y";
+    const key = histResolveWindow(hist);
+    const w = hist.windows[key];
+    const ctrl = psxGetControls();
+    const base = hist.base_investment || 0;
+    const ratio = base > 0 ? ctrl.investment / base : 1;
+    const wScaled = { ...w, final_value: w.final_value * ratio, profit: w.profit * ratio };
+    const stats = $("#psx-hist-stats");
+    if (stats) stats.innerHTML = histStatTiles(wScaled, fmtPkr);
+    const pts = histSlicePoints(hist.points, key);
+    const b = pts.length ? pts[0].price : 0;
+    const labels = pts.map((p) => histPointLabel(p.t));
+    const values = pts.map((p) => (b > 0 ? ctrl.investment * p.price / b : 0));
+    psxHistChart = makeHistChart("psxHistChart", psxHistChart, labels, values, "Rs ");
+    const ana = $("#psx-analytics");
+    if (ana) ana.innerHTML = histAnalyticsHtml(hist, w, fmtPkr);
+    const aw = $("#psx-analytics-window");
+    if (aw) aw.textContent = "over " + histWindowLabel(key);
+  }
+
   function pickHorizonLabel(days) {
     days = Math.max(1, Math.round(days));
     if (days % 30 === 0 && days >= 30) {
@@ -1981,6 +2159,10 @@
       suggested_amount: alloc.suggested_amount ?? alloc.suggested_usd,
       suggested_usd: alloc.suggested_usd ?? alloc.suggested_amount,
       suggested_pct: alloc.suggested_pct,
+      fundamentals: pick.fundamentals,
+      overall_score: pick.overall_score,
+      overall_recommendation: pick.overall_recommendation,
+      fundamentals_available: pick.fundamentals_available,
     };
   }
 
@@ -2027,6 +2209,7 @@
       try {
         updatePickInvestmentDisplay();
         rebuildPickCurve();
+        renderPickHistory(pick);
       } catch (e) { console.warn("Pick curve:", e); }
     });
   }
@@ -2162,6 +2345,7 @@
       if (pickState?.pick) {
         renderPickCharts(pickState.pick);
         renderPickProbGrid(pickState.pick);
+        renderPickHistory(pickState.pick);
       }
     }, 40);
   }
@@ -2171,6 +2355,9 @@
   });
   $("#pick-invest-pct")?.addEventListener("input", schedulePickLiveUpdate);
   $("#pick-projection-mode")?.addEventListener("change", schedulePickLiveUpdate);
+  $("#pick-hist-window")?.addEventListener("change", () => {
+    if (pickState?.pick) renderPickHistory(pickState.pick);
+  });
 
   // ---------- PSX Pick (Pakistan Stock Exchange) ----------
   let psxPickState = null;
@@ -2342,8 +2529,13 @@
     $("#psx-score").textContent = pick.composite_score != null ? pick.composite_score.toFixed(1) : "—";
     const recEl = $("#psx-rec");
     if (recEl) {
-      recEl.textContent = recLabel(pick.recommendation);
-      recEl.className = "pick-rec-pill " + (pick.recommendation || "").replace(/_/g, "-");
+      // Headline recommendation reflects the blended (technical + fundamentals) verdict.
+      const rec = pick.overall_recommendation || pick.recommendation;
+      recEl.textContent = recLabel(rec);
+      recEl.className = "pick-rec-pill " + (rec || "").replace(/_/g, "-");
+      recEl.title = pick.fundamentals_available
+        ? "Blended technical + fundamentals recommendation"
+        : "Technical-only recommendation (fundamentals unavailable)";
     }
     $("#psx-price").textContent = pick.price != null ? fmtPkr(pick.price) : "—";
     const amt = alloc.suggested_amount ?? alloc.suggested_usd;
@@ -2357,10 +2549,12 @@
     renderPsxPickCharts(pick);
     renderPsxProbGrid(pick);
     renderPickFactorsInto($("#psx-factors"), pick.factors);
+    renderPsxFundamentals(pick);
     requestAnimationFrame(() => {
       try {
         updatePsxInvestmentDisplay();
         rebuildPsxCurve();
+        renderPsxHistory(pick);
       } catch (e) { console.warn("PSX curve:", e); }
     });
   }
@@ -2369,18 +2563,28 @@
     const tbody = $("#psx-runners-table tbody");
     if (!tbody) return;
     if (!runners?.length) {
-      tbody.innerHTML = `<tr><td colspan="6" class="empty">No runners-up</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="7" class="empty">No runners-up</td></tr>`;
       return;
     }
-    tbody.innerHTML = runners.map((r, i) => `
+    tbody.innerHTML = runners.map((r, i) => {
+      const fm = r.fundamentals && r.fundamentals.metrics;
+      const valuation = r.fundamentals
+        ? `<span class="fund-tag fund-${r.fundamentals.verdict || "unrated"}">${fundVerdictLabel(r.fundamentals.verdict)}</span>` +
+          (fm && fm.pe_ttm != null ? ` <small class="muted">P/E ${Number(fm.pe_ttm).toFixed(1)}</small>` : "")
+        : `<small class="muted">n/a</small>`;
+      const overall = r.overall_score != null ? Number(r.overall_score).toFixed(1) : "—";
+      const rec = r.overall_recommendation || r.recommendation;
+      return `
       <tr class="row-click pick-runner-row" data-symbol="${escapeHtml(r.symbol)}" title="View full outlook for ${escapeHtml(r.symbol)}">
         <td>${i + 2}</td>
         <td><b>${escapeHtml(r.symbol)}</b></td>
         <td>${r.composite_score?.toFixed?.(1) ?? r.composite_score}</td>
-        <td>${r.regime || "—"}</td>
+        <td><b>${overall}</b></td>
+        <td>${valuation}</td>
         <td>${fmtPkr(r.suggested_amount ?? r.suggested_usd)} <small class="muted">(${r.suggested_pct}%)</small></td>
-        <td>${recLabel(r.recommendation)}</td>
-      </tr>`).join("");
+        <td>${recLabel(rec)}</td>
+      </tr>`;
+    }).join("");
     const meta = $("#psx-scan-meta");
     if (meta && scan) meta.textContent = `${scan.symbols_scored}/${scan.symbols_requested} scored · click a row for details`;
   }
@@ -2421,6 +2625,146 @@
   }
   bindPsxRunnersTable();
 
+  bindPsxRunnersTable();
+
+  // ---------- PSX ChatGPT validation ----------
+  let psxLlmState = null;
+
+  async function loadOpenAiCredStatus() {
+    try {
+      const st = await api("/openai/credentials");
+      const pill = $("#openai-status-pill");
+      const removeBtn = $("#openai-remove-btn");
+      const keyInput = $("#openai-api-key");
+      if (pill) {
+        if (st.configured) {
+          pill.className = "pill pill-run";
+          pill.textContent = `Connected (${st.masked_key})`;
+        } else {
+          pill.className = "pill pill-idle";
+          pill.textContent = "Not connected";
+        }
+      }
+      if (removeBtn) removeBtn.classList.toggle("hidden", !st.configured);
+      if (keyInput && st.configured) keyInput.placeholder = st.masked_key || "sk-…";
+      return st;
+    } catch { return null; }
+  }
+
+  function renderPsxLlmCompare(data) {
+    const el = $("#psx-llm-compare");
+    if (!el || !data?.ok) return;
+    psxLlmState = data;
+    const cmp = data.comparison || {};
+    const bot = data.bot_summary || {};
+    const gpt = data.chatgpt || {};
+    const ret12 = gpt.projected_return_pct_12m || {};
+    const pt = gpt.price_target_pkr || {};
+    const agreeClass = cmp.agreement === "agree" ? "tag-ok" : cmp.agreement === "disagree" ? "tag-warn" : "tag-warn";
+    el.innerHTML = `
+      <div class="psx-llm-agree">
+        <span class="tag ${agreeClass}">${escapeHtml((cmp.agreement || "partial").toUpperCase())}</span>
+        <strong>${escapeHtml(gpt.vs_bot || "")}</strong>
+        ${data.cached ? `<small class="muted"> (cached)</small>` : ""}
+      </div>
+      <div class="psx-llm-grid">
+        <div class="psx-llm-col">
+          <h3>TradeBot pick</h3>
+          <div class="psx-llm-row"><span>Symbol</span><b>${escapeHtml(bot.symbol)}</b></div>
+          <div class="psx-llm-row"><span>Recommendation</span><b>${escapeHtml(cmp.bot_recommendation_label || "—")}</b></div>
+          <div class="psx-llm-row"><span>Overall score</span><b>${bot.overall_score != null ? Number(bot.overall_score).toFixed(1) : "—"}</b></div>
+          <div class="psx-llm-row"><span>12mo return (median)</span><b>${cmp.bot_return_12m_median_pct != null ? signedPct(cmp.bot_return_12m_median_pct) : "—"}</b></div>
+          <div class="psx-llm-row"><span>P(profit) 6mo</span><b>${bot.prob_profit_6m_pct != null ? bot.prob_profit_6m_pct + "%" : "—"}</b></div>
+          <div class="psx-llm-row"><span>P/E · E/P</span><b>${bot.pe_ttm != null ? Number(bot.pe_ttm).toFixed(1) : "—"} · ${bot.earnings_yield_pct != null ? bot.earnings_yield_pct + "%" : "—"}</b></div>
+        </div>
+        <div class="psx-llm-col">
+          <h3>ChatGPT (${escapeHtml(gpt.model || "gpt")})</h3>
+          <div class="psx-llm-row"><span>Recommendation</span><b>${escapeHtml(cmp.llm_recommendation_label || "—")}</b></div>
+          <div class="psx-llm-row"><span>Confidence</span><b>${gpt.confidence_pct != null ? gpt.confidence_pct + "%" : "—"}</b></div>
+          <div class="psx-llm-row"><span>12mo return (mid)</span><b>${ret12.mid != null ? signedPct(ret12.mid) : "—"}</b></div>
+          <div class="psx-llm-row"><span>Return range</span><b>${ret12.low != null ? signedPct(ret12.low) : "—"} – ${ret12.high != null ? signedPct(ret12.high) : "—"}</b></div>
+          <div class="psx-llm-row"><span>Price target (mid)</span><b>${pt.mid != null ? fmtPkr(pt.mid) : "—"}</b></div>
+          <div class="psx-llm-row"><span>Horizon</span><b>${escapeHtml(gpt.horizon_months || "—")}</b></div>
+        </div>
+      </div>
+      <p class="muted" style="margin-top:12px"><strong>Valuation:</strong> ${escapeHtml(gpt.valuation_view || "")}</p>
+      <p class="muted"><strong>Rationale:</strong> ${escapeHtml(gpt.rationale || "")}</p>
+      ${(gpt.key_risks || []).length ? `<p class="muted"><strong>Risks:</strong> ${gpt.key_risks.map(escapeHtml).join(" · ")}</p>` : ""}
+      <p class="muted"><em>${escapeHtml(data.disclaimer || "")}</em></p>`;
+  }
+
+  async function runPsxLlmValidate(refresh) {
+    const st = $("#psx-llm-status");
+    const symbol = psxPickState?.pick?.symbol;
+    if (!symbol) {
+      toast("Load a PSX pick first", "error");
+      return;
+    }
+    if (st) st.textContent = "Asking ChatGPT…";
+    try {
+      const data = await api("/research/psx/daily-pick/llm-validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol, refresh: !!refresh }),
+      });
+      renderPsxLlmCompare(data);
+      if (st) st.textContent = refresh ? "Refreshed" : "Done";
+      toast(`ChatGPT review: ${data.comparison?.agreement || "done"}`, "ok");
+    } catch (e) {
+      if (st) st.textContent = "";
+      toast("ChatGPT: " + e.message, "error");
+    }
+  }
+
+  $("#psx-llm-validate-btn")?.addEventListener("click", () => runPsxLlmValidate(false));
+  $("#psx-llm-refresh-btn")?.addEventListener("click", () => runPsxLlmValidate(true));
+
+  $("#openai-save-btn")?.addEventListener("click", async () => {
+    const msg = $("#openai-cred-msg");
+    const key = $("#openai-api-key")?.value?.trim();
+    if (!key) { toast("Enter an API key", "error"); return; }
+    try {
+      await api("/openai/credentials", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: key }),
+      });
+      if (msg) msg.textContent = "Saved";
+      if ($("#openai-api-key")) $("#openai-api-key").value = "";
+      await loadOpenAiCredStatus();
+      toast("OpenAI key saved", "ok");
+    } catch (e) {
+      toast("Save failed: " + e.message, "error");
+    }
+  });
+
+  $("#openai-test-btn")?.addEventListener("click", async () => {
+    const msg = $("#openai-cred-msg");
+    const key = $("#openai-api-key")?.value?.trim();
+    if (!key) { toast("Enter an API key to test", "error"); return; }
+    try {
+      await api("/openai/credentials/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ api_key: key }),
+      });
+      if (msg) msg.textContent = "Key is valid";
+      toast("OpenAI key OK", "ok");
+    } catch (e) {
+      toast("Test failed: " + e.message, "error");
+    }
+  });
+
+  $("#openai-remove-btn")?.addEventListener("click", async () => {
+    try {
+      await api("/openai/credentials", { method: "DELETE" });
+      await loadOpenAiCredStatus();
+      toast("OpenAI key removed", "ok");
+    } catch (e) {
+      toast("Remove failed: " + e.message, "error");
+    }
+  });
+
   function renderPsxDailyPick(data) {
     if (!data?.ok) { toast(data?.error || "PSX scan failed", "error"); return; }
     psxPickState = { ...data };
@@ -2438,12 +2782,92 @@
       <div class="muted">${escapeHtml(f.detail || "")}</div></div>`).join("");
   }
 
+  const FUND_VERDICT_LABELS = {
+    undervalued: "Undervalued",
+    fairly_valued: "Fairly valued",
+    richly_valued: "Richly valued",
+    expensive: "Expensive",
+    loss_making: "Loss-making",
+    unrated: "Unrated",
+  };
+
+  function fundVerdictLabel(v) {
+    return FUND_VERDICT_LABELS[v] || (v ? recLabel(v) : "—");
+  }
+
+  function fmtPkrCompact(v) {
+    if (v == null || isNaN(v)) return "—";
+    const a = Math.abs(v);
+    if (a >= 1e12) return "Rs " + (v / 1e12).toFixed(2) + "T";
+    if (a >= 1e9) return "Rs " + (v / 1e9).toFixed(2) + "B";
+    if (a >= 1e6) return "Rs " + (v / 1e6).toFixed(1) + "M";
+    return fmtPkr(v);
+  }
+
+  function fundStatTile(label, value) {
+    return `<div class="card stat"><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>`;
+  }
+
+  // Fundamentals & valuation for a PSX pick (also drives the runner drill-down).
+  // Degrades gracefully to a "technical-only" note when the portal is unreachable.
+  function renderPsxFundamentals(pick) {
+    const card = $("#psx-fundamentals-card");
+    if (!card) return;
+    card.classList.remove("hidden");
+    const f = pick && pick.fundamentals;
+    const verdictEl = $("#psx-fund-verdict");
+    const metricsEl = $("#psx-fund-metrics");
+    const factorsEl = $("#psx-fund-factors");
+    const notesEl = $("#psx-fund-notes");
+    const overallRec = pick.overall_recommendation || pick.recommendation;
+    $("#psx-overall-score").textContent =
+      pick.overall_score != null ? Number(pick.overall_score).toFixed(1) : "—";
+
+    if (!f || !f.metrics) {
+      $("#psx-fund-company").textContent = "";
+      if (verdictEl) { verdictEl.textContent = "Technical-only"; verdictEl.className = "pick-rec-pill hold"; }
+      if (metricsEl) metricsEl.innerHTML = "";
+      if (factorsEl) factorsEl.innerHTML = "";
+      if (notesEl) {
+        notesEl.textContent = (pick.overall_notes && pick.overall_notes.length
+          ? pick.overall_notes
+          : ["Company fundamentals could not be fetched from the PSX portal right now — this recommendation is based on technical analysis only."]).join(" ");
+      }
+      return;
+    }
+
+    const m = f.metrics || {};
+    $("#psx-fund-company").textContent = [m.company, m.sector].filter(Boolean).join(" · ");
+    if (verdictEl) {
+      verdictEl.textContent = fundVerdictLabel(f.verdict);
+      verdictEl.className = "pick-rec-pill fund-" + (f.verdict || "unrated");
+    }
+    if (metricsEl) {
+      metricsEl.innerHTML = [
+        fundStatTile("P/E (TTM)", m.pe_ttm != null ? Number(m.pe_ttm).toFixed(2) : "—"),
+        fundStatTile("EPS (TTM)", m.eps_ttm != null ? fmtPkr(m.eps_ttm) : "—"),
+        fundStatTile("Earnings yield", m.earnings_yield_pct != null ? m.earnings_yield_pct.toFixed(1) + "%" : "—"),
+        fundStatTile("P/B ratio", m.pb_ratio != null ? Number(m.pb_ratio).toFixed(2) : "—"),
+        fundStatTile("Dividend yield", m.dividend_yield_pct != null ? m.dividend_yield_pct.toFixed(1) + "%" : "—"),
+        fundStatTile("Market cap", fmtPkrCompact(m.market_cap)),
+        fundStatTile("Overall rec", recLabel(overallRec)),
+      ].join("");
+    }
+    renderPickFactorsInto(factorsEl, f.factors);
+    if (notesEl) {
+      const notes = (pick.overall_notes || []).slice();
+      if (f.coverage != null) notes.push(`Fundamental data coverage: ${Math.round(f.coverage * 100)}%.`);
+      notesEl.textContent = notes.join(" ");
+    }
+  }
+
   let psxPickLoading = false;
   async function loadPsxDailyPick(force) {
     if (psxPickLoading) return;
     psxPickLoading = true;
     const status = $("#psx-status");
     if (status) status.textContent = "Scanning PSX universe…";
+    loadOpenAiCredStatus();
     try {
       const url = "/research/psx/daily-pick?limit=80" + (force ? "&refresh=true" : "");
       renderPsxDailyPick(await api(url));
@@ -2467,8 +2891,12 @@
       if (psxPickState?.pick) {
         renderPsxPickCharts(psxPickState.pick);
         renderPsxProbGrid(psxPickState.pick);
+        renderPsxHistory(psxPickState.pick);
       }
     }, 40);
+  });
+  $("#psx-hist-window")?.addEventListener("change", () => {
+    if (psxPickState?.pick) renderPsxHistory(psxPickState.pick);
   });
 
   // ---------- Trend AI ----------
@@ -2888,6 +3316,338 @@
   });
 
   $("#trend-refresh-btn")?.addEventListener("click", () => loadTrendAi());
+
+  // ---------- evaluator assistant ----------
+  let evalHistoryLoadedAt = 0;
+
+  function ensureEvaluatorPoll() {
+    if (evaluatorPollId) return;
+    evaluatorPollId = setInterval(pollEvaluator, 2500);
+  }
+
+  function stopEvaluatorPoll() {
+    if (evaluatorPollId) {
+      clearInterval(evaluatorPollId);
+      evaluatorPollId = null;
+    }
+  }
+
+  function evalTierClass(tier) {
+    return ({ strong: "tag-ok", moderate: "tag-warn", exploratory: "tag-warn", weak: "muted" }[tier] || "muted");
+  }
+
+  function evalReturnPillClass(grade) {
+    return ({ strong: "pill-ret-strong", positive: "pill-ret-positive", flat: "pill-ret-flat", negative: "pill-ret-negative" }[grade] || "pill-idle");
+  }
+
+  function evalRiskPillClass(grade) {
+    return ({ low: "pill-risk-low", moderate: "pill-risk-moderate", high: "pill-risk-high" }[grade] || "pill-idle");
+  }
+
+  function renderPlainSummaryBlock(el, block) {
+    if (!el) return;
+    if (!block || !block.one_liner) {
+      el.innerHTML = `<div class="muted">No data yet.</div>`;
+      return;
+    }
+    const details = (block.details || []).map((d) => `<li>${escapeHtml(d)}</li>`).join("");
+    el.innerHTML = `
+      <div class="lead">${escapeHtml(block.one_liner)}</div>
+      ${details ? `<ul>${details}</ul>` : ""}`;
+  }
+
+  function renderEvaluatorPlainSummary(plain) {
+    const ret = plain?.return || {};
+    const risk = plain?.risk || {};
+    const retPill = $("#eval-return-grade");
+    const riskPill = $("#eval-risk-grade");
+    if (retPill) {
+      retPill.textContent = ret.label || "—";
+      retPill.className = "pill " + evalReturnPillClass(ret.grade);
+    }
+    if (riskPill) {
+      riskPill.textContent = risk.label || "—";
+      riskPill.className = "pill " + evalRiskPillClass(risk.grade);
+    }
+    renderPlainSummaryBlock($("#eval-return-summary"), ret);
+    renderPlainSummaryBlock($("#eval-risk-summary"), risk);
+
+    const blCard = $("#eval-bottom-line-card");
+    const bl = $("#eval-bottom-line");
+    const vs = $("#eval-vs-current");
+    const bmkEl = $("#eval-benchmark-line");
+    if (plain?.bottom_line) {
+      blCard?.classList.remove("hidden");
+      if (bl) bl.textContent = plain.bottom_line;
+      if (vs) vs.textContent = plain.vs_current || "";
+      const bmk = plain.benchmark || {};
+      if (bmkEl && bmk.one_liner) {
+        bmkEl.textContent = bmk.one_liner;
+        bmkEl.className = "eval-benchmark-line " + (bmk.target_status || "below-target");
+      } else if (bmkEl) {
+        bmkEl.textContent = "";
+        bmkEl.className = "eval-benchmark-line";
+      }
+    } else {
+      blCard?.classList.add("hidden");
+    }
+  }
+
+  function renderEvaluatorSuggestion(sug, plain) {
+    const el = $("#eval-suggestion");
+    if (!el) return;
+    if (!sug || !sug.tier || sug.tier === "none") {
+      el.innerHTML = `<div class="muted">No suggestion yet — start the assistant.</div>`;
+      return;
+    }
+    const steps = (sug.manual_steps || []).map((x) => `<li>${escapeHtml(x)}</li>`).join("");
+    el.innerHTML = `
+      <div class="eval-suggestion-head">
+        <span class="tag ${evalTierClass(sug.tier)}">${escapeHtml(sug.tier).toUpperCase()}</span>
+        <strong>${escapeHtml(plain?.headline || sug.headline || "")}</strong>
+        <span class="muted">· ${sug.confidence_pct ?? 0}% confidence</span>
+      </div>
+      ${sug.hold_reason ? `<div class="eval-hold-reason"><span class="tag tag-warn">Why not auto-apply</span> ${escapeHtml(sug.hold_reason)}</div>` : ""}
+      ${steps ? `<ul class="eval-steps">${steps}</ul>` : ""}`;
+  }
+
+  function renderEvaluatorObservations(obs) {
+    const el = $("#eval-observations");
+    if (!el) return;
+    if (!obs || !obs.length) {
+      el.innerHTML = `<div class="muted">No observations yet.</div>`;
+      return;
+    }
+    el.innerHTML = obs.map((o) => `
+      <div class="eval-obs eval-obs-${o.severity || "info"}">
+        <div class="eval-obs-cat">${escapeHtml(o.category || "note")}</div>
+        <div class="eval-obs-title">${escapeHtml(o.title || "")}</div>
+        <div class="eval-obs-detail muted">${escapeHtml(o.detail || "")}</div>
+      </div>`).join("");
+  }
+
+  function renderTradePatterns(tp) {
+    const el = $("#eval-trade-patterns");
+    if (!el) return;
+    if (!tp || !tp.available) {
+      el.innerHTML = `<div class="muted">${escapeHtml(tp?.summary || "No live trade data yet.")}</div>`;
+      return;
+    }
+    const stratRows = (tp.by_strategy || []).map((r) =>
+      `<tr><td>${escapeHtml(r.bucket)}</td><td>${r.trades}</td><td>${r.win_rate_pct}%</td><td class="${r.total_pnl >= 0 ? "pos" : "neg"}">${fmtMoney(r.total_pnl)}</td></tr>`
+    ).join("");
+    el.innerHTML = `
+      <div class="muted" style="margin-bottom:8px">${escapeHtml(tp.summary || "")}</div>
+      ${stratRows ? `<table class="table table-compact"><thead><tr><th>Strategy</th><th>Trades</th><th>Win%</th><th>PnL</th></tr></thead><tbody>${stratRows}</tbody></table>` : ""}
+      ${(tp.insights || []).map((i) => `<div class="eval-pattern-insight">• ${escapeHtml(i)}</div>`).join("")}`;
+  }
+
+  async function loadEvaluatorHistory() {
+    const now = Date.now();
+    if (now - evalHistoryLoadedAt < 8000 && currentView !== "evaluator") return;
+    evalHistoryLoadedAt = now;
+    try {
+      const data = await api("/evaluator/experiments?limit=25");
+      const rows = data.experiments || [];
+      const body = $("#eval-history-body");
+      if (!body) return;
+      if (!rows.length) {
+        body.innerHTML = `<tr><td colspan="6" class="muted">No runs yet.</td></tr>`;
+        return;
+      }
+      body.innerHTML = rows.map((r) => {
+        const best = r.best || {};
+        const cand = best.candidate || {};
+        const agg = best.aggregate || {};
+        const plain = r.plain_summary || {};
+        const ret = plain.return || {};
+        const risk = plain.risk || {};
+        const sug = r.suggestion || {};
+        return `<tr class="eval-hist-row" data-run-id="${escapeHtml(r.id)}">
+          <td>${timeOf(r.ran_at)}</td>
+          <td>${escapeHtml(cand.label || "—")}</td>
+          <td><span class="pill ${evalReturnPillClass(ret.grade)}">${escapeHtml(ret.label || (agg.mean_return_pct != null ? Number(agg.mean_return_pct).toFixed(2) + "%" : "—"))}</span></td>
+          <td><span class="pill ${evalRiskPillClass(risk.grade)}">${escapeHtml(risk.label || "—")}</span></td>
+          <td class="${(agg.total_net_pnl_usd || 0) >= 0 ? "pos" : "neg"}">${agg.total_net_pnl_usd != null ? fmtMoney(agg.total_net_pnl_usd) : "—"}</td>
+          <td><span class="tag ${evalTierClass(sug.tier)}">${escapeHtml(sug.tier || "—")}</span></td>
+        </tr>`;
+      }).join("");
+      $$(".eval-hist-row").forEach((row) => {
+        row.addEventListener("click", () => showEvaluatorRunDetail(row.dataset.runId));
+      });
+    } catch { /* ignore */ }
+  }
+
+  async function showEvaluatorRunDetail(runId) {
+    if (!runId) return;
+    try {
+      const r = await api("/evaluator/experiments/" + encodeURIComponent(runId));
+      const card = $("#eval-run-detail-card");
+      const el = $("#eval-run-detail");
+      if (!card || !el) return;
+      card.classList.remove("hidden");
+      const best = r.best || {};
+      const agg = best.aggregate || {};
+      const wf = best.walk_forward || {};
+      const plain = r.plain_summary || {};
+      const top = (r.top_5 || []).map((row, i) => {
+        const c = row.candidate || {};
+        const a = row.aggregate || {};
+        return `<tr><td>${i + 1}</td><td>${escapeHtml(c.label)}</td><td>${Number(row.score || 0).toFixed(1)}</td>
+          <td>${a.mean_return_pct != null ? Number(a.mean_return_pct).toFixed(2) + "%" : "—"}</td>
+          <td>${a.total_trades ?? "—"}</td><td>${a.hit_rate_pct ?? "—"}%</td></tr>`;
+      }).join("");
+      const syms = (best.symbols || []).slice(0, 12).map((s) =>
+        `<tr><td>${escapeHtml(s.symbol)}</td><td>${s.num_trades ?? "—"}</td>
+          <td>${s.total_return_pct != null ? Number(s.total_return_pct).toFixed(2) + "%" : "—"}</td>
+          <td>${s.net_pnl != null ? fmtMoney(s.net_pnl) : "—"}</td></tr>`
+      ).join("");
+      el.innerHTML = `
+        <div class="muted">${escapeHtml(r.ran_at || "")} · ${r.months}mo · phase ${escapeHtml((r.search_phase || {}).name || "?")}</div>
+        ${plain.bottom_line ? `<div class="eval-bottom-line" style="margin:12px 0">${escapeHtml(plain.bottom_line)}</div>` : ""}
+        <div class="grid-2" style="margin:12px 0">
+          <div class="card eval-summary-return"><div class="card-head"><h2>Return</h2></div><div class="eval-plain-summary">${plain.return ? `<div class="lead">${escapeHtml(plain.return.one_liner || "")}</div><ul>${(plain.return.details || []).map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>` : "—"}</div></div>
+          <div class="card eval-summary-risk"><div class="card-head"><h2>Risk</h2></div><div class="eval-plain-summary">${plain.risk ? `<div class="lead">${escapeHtml(plain.risk.one_liner || "")}</div><ul>${(plain.risk.details || []).map((d) => `<li>${escapeHtml(d)}</li>`).join("")}</ul>` : "—"}</div></div>
+        </div>
+        <div class="cards" style="margin:12px 0">
+          <div class="card stat"><div class="stat-label">Best</div><div class="stat-value eval-stat-config">${escapeHtml((best.candidate || {}).label || "—")}</div></div>
+          <div class="card stat"><div class="stat-label">Return</div><div class="stat-value">${agg.mean_return_pct != null ? Number(agg.mean_return_pct).toFixed(2) + "%" : "—"}</div></div>
+          <div class="card stat"><div class="stat-label">Trades</div><div class="stat-value">${agg.total_trades ?? "—"}</div></div>
+          <div class="card stat"><div class="stat-label">WF folds +</div><div class="stat-value">${wf.positive_folds ?? "—"}/${wf.total_folds ?? "—"}</div></div>
+        </div>
+        <h3>Top 5 candidates</h3>
+        <table class="table table-compact"><thead><tr><th>#</th><th>Config</th><th>Score</th><th>Return</th><th>Trades</th><th>Hit%</th></tr></thead><tbody>${top || "<tr><td colspan=6 class=muted>—</td></tr>"}</tbody></table>
+        <h3>Per-symbol (best config)</h3>
+        <table class="table table-compact"><thead><tr><th>Symbol</th><th>Trades</th><th>Return</th><th>PnL</th></tr></thead><tbody>${syms || "<tr><td colspan=4 class=muted>—</td></tr>"}</tbody></table>`;
+      card.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    } catch (e) {
+      toast("Run detail: " + e.message, "error");
+    }
+  }
+
+  $("#eval-run-detail-close")?.addEventListener("click", () => {
+    $("#eval-run-detail-card")?.classList.add("hidden");
+  });
+
+  function renderEvaluator(s) {
+    if (!s) return;
+    evaluatorRunning = !!s.running;
+
+    const pill = $("#eval-pill");
+    if (pill) {
+      pill.className = "pill " + (s.running ? "pill-run" : "pill-idle");
+      pill.textContent = s.running ? "Running" : "Stopped";
+    }
+    const phasePill = $("#eval-phase-pill");
+    if (phasePill) {
+      phasePill.textContent = (s.search_phase && s.search_phase.label) || "Phase —";
+      phasePill.className = "pill " + (s.search_phase?.statistical_mode ? "pill-warn" : "pill-idle");
+    }
+
+    const startBtn = $("#eval-start");
+    const stopBtn = $("#eval-stop");
+    if (startBtn) startBtn.disabled = !!s.running;
+    if (stopBtn) stopBtn.disabled = !s.running;
+
+    if ($("#eval-budget") && !s.running) $("#eval-budget").value = s.budget ?? 16;
+    if ($("#eval-months") && !s.running) $("#eval-months").value = s.months ?? 6;
+    if ($("#eval-pause") && !s.running) $("#eval-pause").value = s.pause_seconds ?? 45;
+    if ($("#eval-auto-apply") && !s.running) $("#eval-auto-apply").checked = !!s.auto_apply;
+    if ($("#eval-train-meta") && !s.running) $("#eval-train-meta").checked = s.train_meta !== false;
+
+    $("#eval-stat-cycles").textContent = s.cycle_count ?? 0;
+    const tp = s.trade_patterns || {};
+    $("#eval-stat-live-trades").textContent = tp.closed_trades != null ? tp.closed_trades : "—";
+    $("#eval-stat-best-score").textContent = s.best_score_ever != null ? Number(s.best_score_ever).toFixed(1) : "—";
+    $("#eval-stat-best-config").textContent = s.best_candidate_label || "—";
+
+    const lastBest = s.last_best || {};
+    const ret = lastBest.mean_return_pct;
+    const retEl = $("#eval-stat-last-return");
+    if (retEl) {
+      retEl.textContent = ret != null ? `${Number(ret).toFixed(2)}%` : "—";
+      retEl.className = "stat-value " + (ret > 0 ? "pos" : ret < 0 ? "neg" : "");
+    }
+    const confEl = $("#eval-stat-confidence");
+    if (confEl) {
+      const c = (s.last_suggestion || {}).confidence_pct;
+      confEl.textContent = c != null ? `${c}%` : "—";
+    }
+
+    renderEvaluatorSuggestion(s.last_suggestion, s.plain_summary);
+    renderEvaluatorPlainSummary(s.plain_summary);
+    renderEvaluatorObservations(s.observations);
+    renderTradePatterns(s.trade_patterns);
+
+    const log = $("#eval-log");
+    if (log) {
+      const lines = (s.events || []).slice().reverse();
+      log.innerHTML = lines.length
+        ? lines.map((e) =>
+            `<div class="line"><span class="ts">${timeOf(e.ts)}</span><span class="lv-${e.level}">${escapeHtml(e.message)}</span></div>`
+          ).join("")
+        : `<div class="muted">No activity yet.</div>`;
+      log.scrollTop = log.scrollHeight;
+    }
+
+    if (s.last_error) {
+      const st = $("#eval-action-status");
+      if (st) st.textContent = `Last error: ${s.last_error}`;
+    }
+  }
+
+  async function pollEvaluator() {
+    try {
+      const s = await api("/evaluator/status");
+      renderEvaluator(s);
+      if (currentView === "evaluator") loadEvaluatorHistory();
+      if (s.running) ensureEvaluatorPoll();
+      else if (currentView !== "evaluator") stopEvaluatorPoll();
+    } catch { /* ignore */ }
+  }
+
+  function loadEvaluator() {
+    ensureEvaluatorPoll();
+    pollEvaluator();
+    loadEvaluatorHistory();
+  }
+
+  $("#eval-start")?.addEventListener("click", async () => {
+    const st = $("#eval-action-status");
+    try {
+      const body = {
+        budget: Number($("#eval-budget")?.value || 16),
+        months: Number($("#eval-months")?.value || 6),
+        pause_seconds: Number($("#eval-pause")?.value || 45),
+        auto_apply: !!$("#eval-auto-apply")?.checked,
+        train_meta: !!$("#eval-train-meta")?.checked,
+      };
+      const s = await api("/evaluator/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      renderEvaluator(s);
+      ensureEvaluatorPoll();
+      if (st) st.textContent = "Assistant started";
+      toast("Strategy assistant running", "ok");
+    } catch (e) {
+      toast("Start failed: " + e.message, "error");
+      if (st) st.textContent = "";
+    }
+  });
+
+  $("#eval-stop")?.addEventListener("click", async () => {
+    const st = $("#eval-action-status");
+    try {
+      const s = await api("/evaluator/stop", { method: "POST" });
+      renderEvaluator(s);
+      if (st) st.textContent = "Stop requested";
+      toast("Assistant stopping after current cycle", "ok");
+    } catch (e) {
+      toast("Stop failed: " + e.message, "error");
+    }
+  });
 
   // ---------- data refresh ----------
   async function refreshAll() {

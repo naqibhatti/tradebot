@@ -6,6 +6,7 @@ import pandas as pd
 
 from backend.analysis.coin_research import analyze_coin
 from backend.analysis.hold_outlook import (
+    build_hold_history,
     build_pick_outlook,
     horizon_label,
     simulate_curve,
@@ -69,6 +70,36 @@ def test_build_pick_outlook_structure():
     assert len(pick["projections"]["leveraged_2x"]) == 3
     assert len(pick["daily_returns"]) >= 40
     assert pick["timeframe"]["months_min"] >= 6
+    assert pick["history"] is not None
+    assert "1y" in pick["history"]["windows"]
+
+
+def test_build_hold_history_uptrend():
+    df = _daily_df(drift=0.001)  # steady positive drift
+    hist = build_hold_history(df, 1000, asset_class="crypto", currency="USD")
+    assert hist is not None
+    assert set(("windows", "points", "base_investment")).issubset(hist.keys())
+    w = hist["windows"]["1y"]
+    # Positive-drift series: gains, positive Sharpe, final value above principal.
+    assert w["total_return_pct"] > 0
+    assert w["final_value"] > 1000
+    assert w["sharpe"] > 0
+    assert w["max_drawdown_pct"] <= 0  # drawdown is expressed as a non-positive %
+    assert len(hist["points"]) >= 2
+
+
+def test_build_hold_history_scales_with_investment():
+    df = _daily_df(drift=0.0005)
+    small = build_hold_history(df, 1000)["windows"]["1y"]["final_value"]
+    big = build_hold_history(df, 2000)["windows"]["1y"]["final_value"]
+    assert abs(big - 2 * small) < 1e-6
+
+
+def test_build_hold_history_equity_annualization():
+    df = _daily_df(drift=0.0004)
+    hist = build_hold_history(df, 1000, asset_class="equity", currency="PKR")
+    assert hist["currency"] == "PKR"
+    assert hist["windows"]["1y"]["volatility_pct"] >= 0
 
 
 def test_simulate_horizon_leverage_amplifies_variance():

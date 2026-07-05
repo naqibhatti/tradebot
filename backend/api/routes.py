@@ -25,6 +25,10 @@ from backend.api.schemas import (
     TrendTrainRequest,
     DailyPickInvest,
     DailyPickSimulate,
+    EvaluatorRunRequest,
+    EvaluatorStartRequest,
+    OpenAICredentialsSave,
+    PsxLlmValidateRequest,
 )
 from backend.config import get_settings
 from backend.data.kucoin_listings import fetch_upcoming_kucoin_listings
@@ -55,31 +59,59 @@ router = APIRouter(prefix="/api")
 # ---------------------------------------------------------------------------
 # Snapshot helpers (shared by REST + WebSocket)
 # ---------------------------------------------------------------------------
-def _current_prices() -> dict:
+def _current_prices(extra_symbols: Optional[list] = None) -> dict:
+    """Live prices for the configured universe plus any extra held symbols.
+
+    Daily Pick / PSX picks are frequently outside ``TRADEBOT_SYMBOLS``, so open
+    positions in those tickers need their price fetched explicitly or the
+    dashboard shows no last price and a frozen (zero) unrealized P&L.
+    """
     md = get_market_data()
-    return md.fetch_prices(get_settings().symbols)
+    symbols = list(get_settings().symbols)
+    for s in extra_symbols or []:
+        if s and s not in symbols:
+            symbols.append(s)
+    return md.fetch_prices(symbols)
+
+
+def _augment_prices(prices: Optional[dict], symbols: list) -> dict:
+    """Return a copy of ``prices`` with a live price for every given symbol."""
+    prices = dict(prices or {})
+    missing = [s for s in symbols if s and s not in prices]
+    if missing:
+        try:
+            prices.update(get_market_data().fetch_prices(missing))
+        except Exception:  # noqa: BLE001
+            pass
+    return prices
 
 
 def build_overview(prices: Optional[dict] = None) -> dict:
-    if prices is None:
-        try:
-            prices = _current_prices()
-        except Exception:  # noqa: BLE001
-            prices = {}
-
     engine = get_engine()
     with session_scope() as db:
         profile = get_settings_profile(db)
         broker = make_broker(profile.mode)
+
+        # Show every open position for this mode regardless of market type, so
+        # Daily Pick / PSX spot holds stay visible even when the engine's active
+        # market is futures (and vice versa).
+        active = BrokerBase.active_open_positions(db, profile.mode)
+        held_symbols = [p.symbol for p in active]
+
+        if prices is None:
+            try:
+                prices = _current_prices(held_symbols)
+            except Exception:  # noqa: BLE001
+                prices = {}
+        else:
+            prices = _augment_prices(prices, held_symbols)
+
         try:
             account = broker.get_account(db, prices)
             account_d = account.as_dict()
         except Exception as exc:  # noqa: BLE001
             account_d = {"mode": profile.mode, "cash": 0, "equity": 0, "positions_value": 0, "error": str(exc)}
 
-        active = BrokerBase.active_open_positions(
-            db, profile.mode, market_type=profile.market_type
-        )
         open_count = len({normalize_symbol(p.symbol) for p in active})
         open_positions = [
             p.as_dict(prices.get(p.symbol), equity=account.equity)
@@ -457,7 +489,7 @@ def research_psx_daily_pick(limit: int = 80, refresh: bool = False):
 
     equity = float(settings.psx_paper_balance)
     max_pos = float(params.get("max_position_pct") or 85.0)
-    cache_key = f"v2:{limit}:{round(equity, 2)}:{max_pos}"
+    cache_key = f"v3-fund:{limit}:{round(equity, 2)}:{max_pos}"
     now = time.time()
     if (
         not refresh
@@ -507,6 +539,7 @@ def research_psx_daily_pick_simulate(payload: DailyPickSimulate):
 def research_psx_daily_pick_outlook(symbol: str):
     """Full PSX probabilistic outlook for one ticker without rescanning the universe."""
     from backend.analysis.hold_outlook import PSX_PROJECTION_MODES, build_symbol_pick_outlook
+    from backend.data.psx_fundamentals import get_psx_fundamentals
     from backend.data.psx_market_data import get_psx_market_data
     from backend.data.psx_symbols import normalize_psx_symbol
 
@@ -527,9 +560,52 @@ def research_psx_daily_pick_outlook(symbol: str):
         currency="PKR",
         projection_modes=PSX_PROJECTION_MODES,
         asset_class="equity",
+        fundamentals_provider=get_psx_fundamentals().fetch,
     )
     if not result.get("ok"):
         raise HTTPException(status_code=400, detail=result.get("error", "Outlook failed"))
+    return result
+
+
+@router.post("/research/psx/daily-pick/llm-validate")
+def research_psx_daily_pick_llm_validate(payload: PsxLlmValidateRequest):
+    """Second opinion: validate the PSX pick against ChatGPT and return side-by-side comparison."""
+    from backend.analysis.psx_llm_review import validate_psx_pick_with_chatgpt
+    from backend.credentials.openai import has_openai_credentials
+
+    if not has_openai_credentials():
+        raise HTTPException(
+            status_code=400,
+            detail="OpenAI API key not configured. Add OPENAI_API_KEY to .env or save a key in PSX Pick → ChatGPT.",
+        )
+
+    pick = None
+    runners_up: list = []
+    if payload.symbol:
+        outlook = research_psx_daily_pick_outlook(payload.symbol)
+        pick = outlook.get("pick")
+    else:
+        cached = _psx_pick_cache.get("data") or {}
+        if cached.get("ok") and cached.get("pick"):
+            pick = cached["pick"]
+            runners_up = cached.get("runners_up") or []
+        else:
+            scan = research_psx_daily_pick(limit=80, refresh=False)
+            if not scan.get("ok"):
+                raise HTTPException(status_code=400, detail=scan.get("error", "PSX scan failed"))
+            pick = scan.get("pick")
+            runners_up = scan.get("runners_up") or []
+
+    if not pick:
+        raise HTTPException(status_code=400, detail="No PSX pick available to validate")
+
+    if payload.refresh:
+        from backend.analysis import psx_llm_review
+        psx_llm_review._CACHE.pop(f"psx_llm:{pick.get('symbol', '').upper()}", None)  # noqa: SLF001
+
+    result = validate_psx_pick_with_chatgpt(pick, runners_up=runners_up, use_cache=not payload.refresh)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "ChatGPT validation failed"))
     return result
 
 
@@ -578,6 +654,47 @@ def credentials_retest():
 def credentials_clear():
     clear_credentials()
     return {"ok": True, **status_dict()}
+
+
+# ---------------------------------------------------------------------------
+# OpenAI API key (ChatGPT PSX validation)
+# ---------------------------------------------------------------------------
+@router.get("/openai/credentials")
+def openai_credentials_status():
+    from backend.credentials.openai import status_dict as openai_status
+
+    return openai_status()
+
+
+@router.post("/openai/credentials")
+def openai_credentials_save(payload: OpenAICredentialsSave):
+    from backend.credentials.openai import save_openai_credentials
+
+    try:
+        result = save_openai_credentials(payload.api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "OpenAI connection test failed"))
+    return result
+
+
+@router.post("/openai/credentials/test")
+def openai_credentials_test(payload: OpenAICredentialsSave):
+    from backend.credentials.openai import test_openai_connection
+
+    result = test_openai_connection(payload.api_key)
+    if not result.get("ok"):
+        raise HTTPException(status_code=400, detail=result.get("error", "Connection test failed"))
+    return result
+
+
+@router.delete("/openai/credentials")
+def openai_credentials_clear():
+    from backend.credentials.openai import clear_openai_credentials, status_dict as openai_status
+
+    clear_openai_credentials()
+    return {"ok": True, **openai_status()}
 
 
 @router.put("/mode")
@@ -725,11 +842,6 @@ def list_trades(limit: int = 100, mode: Optional[str] = None):
 
 @router.get("/positions")
 def list_positions(status: Optional[str] = None, mode: Optional[str] = None, limit: int = 100):
-    prices = {}
-    try:
-        prices = _current_prices()
-    except Exception:  # noqa: BLE001
-        pass
     with session_scope() as db:
         stmt = select(Position).order_by(desc(Position.opened_at)).limit(limit)
         conds = []
@@ -739,12 +851,19 @@ def list_positions(status: Optional[str] = None, mode: Optional[str] = None, lim
             conds.append(Position.mode == mode)
         if conds:
             stmt = select(Position).where(*conds).order_by(desc(Position.opened_at)).limit(limit)
+        rows = list(db.scalars(stmt).all())
+        # Price the configured universe plus every symbol we actually hold so
+        # off-universe Daily Pick / PSX holds show a live last price + P&L.
+        try:
+            prices = _current_prices([p.symbol for p in rows if p.status == "open"])
+        except Exception:  # noqa: BLE001
+            prices = {}
         broker = make_broker(mode or get_settings_profile(db).mode)
         try:
             equity = broker.get_account(db, prices).equity
         except Exception:  # noqa: BLE001
             equity = None
-        return [p.as_dict(prices.get(p.symbol), equity=equity) for p in db.scalars(stmt).all()]
+        return [p.as_dict(prices.get(p.symbol), equity=equity) for p in rows]
 
 
 @router.get("/signals")
@@ -1061,6 +1180,94 @@ def delete_nco(listing_id: int):
             raise HTTPException(400, "Cannot delete while position is open")
         db.delete(row)
         return {"ok": True}
+
+
+# ---------------------------------------------------------------------------
+# Evaluator agent (autonomous profitability tuning)
+# ---------------------------------------------------------------------------
+@router.post("/evaluator/run")
+def evaluator_run(payload: EvaluatorRunRequest):
+    """One-shot search: backtest configs, score profitability, optionally apply best to demo profile."""
+    from backend.evaluator.agent import EvaluatorAgent
+
+    return EvaluatorAgent(
+        budget=payload.budget,
+        months=payload.months,
+        apply_changes=payload.apply,
+        train_meta=payload.train_meta,
+    ).run()
+
+
+@router.post("/evaluator/start")
+def evaluator_start(payload: EvaluatorStartRequest):
+    """Start continuous evaluator loop (daemon thread)."""
+    from backend.evaluator.service import get_evaluator_service
+
+    svc = get_evaluator_service()
+    svc.start(
+        budget=payload.budget,
+        months=payload.months,
+        auto_apply=payload.auto_apply,
+        train_meta=payload.train_meta,
+        pause_seconds=payload.pause_seconds,
+    )
+    return svc.status()
+
+
+@router.post("/evaluator/stop")
+def evaluator_stop():
+    """Stop the continuous evaluator loop."""
+    from backend.evaluator.service import get_evaluator_service
+
+    svc = get_evaluator_service()
+    svc.stop()
+    return svc.status()
+
+
+@router.get("/evaluator/status")
+def evaluator_status():
+    """Evaluator thread state, stats, and recent log lines."""
+    from backend.evaluator.service import get_evaluator_service
+
+    return get_evaluator_service().status()
+
+
+@router.get("/evaluator/experiments")
+def evaluator_experiments(limit: int = 20):
+    from backend.evaluator.experiments import list_experiments
+
+    return {"experiments": list_experiments(limit=max(1, min(limit, 100)))}
+
+
+@router.get("/evaluator/experiments/{run_id}")
+def evaluator_experiment_detail(run_id: str):
+    from backend.evaluator.experiments import get_experiment
+
+    exp = get_experiment(run_id)
+    if not exp:
+        raise HTTPException(status_code=404, detail="Experiment not found")
+    return exp
+
+
+@router.get("/evaluator/patterns")
+def evaluator_trade_patterns():
+    """Live trade pattern analysis from closed positions."""
+    from backend.evaluator.trade_patterns import analyze_trade_patterns
+    from backend.storage.db import get_settings_profile, session_scope
+
+    with session_scope() as db:
+        profile = get_settings_profile(db)
+        return analyze_trade_patterns(db, mode=profile.mode)
+
+
+@router.get("/evaluator/latest")
+def evaluator_latest():
+    from backend.evaluator.experiments import latest_experiment
+
+    exp = latest_experiment()
+    if not exp:
+        raise HTTPException(status_code=404, detail="No evaluator runs yet")
+    return exp
 
 
 # ---------------------------------------------------------------------------

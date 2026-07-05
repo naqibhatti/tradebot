@@ -17,6 +17,9 @@ from typing import Optional
 
 from backend.storage.models import SettingsProfile
 
+# Match engine: above this confidence, frequency/threshold gates are skipped.
+_HIGH_CONF_BYPASS = 50.0
+
 
 @dataclass
 class RiskDecision:
@@ -54,8 +57,8 @@ class RiskManager:
         skip_min_interval: bool = False,
         is_add_to_position: bool = False,
     ) -> RiskDecision:
-        # Confidence threshold
-        if confidence < self.p.signal_threshold:
+        # Confidence threshold (signals above 50 bypass this gate — see engine fast path).
+        if confidence <= _HIGH_CONF_BYPASS and confidence < self.p.signal_threshold:
             return RiskDecision(False, f"Confidence {confidence:.0f} < threshold {self.p.signal_threshold:.0f}")
 
         # Daily drawdown kill-switch

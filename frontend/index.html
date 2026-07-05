@@ -26,6 +26,7 @@
         <button class="nav-item" data-view="listings"><span>New Listings</span></button>
         <button class="nav-item" data-view="calibration"><span>Calibration</span></button>
         <button class="nav-item" data-view="lab"><span>Strategy Lab</span></button>
+        <button class="nav-item" data-view="evaluator"><span>Assistant</span></button>
         <button class="nav-item" data-view="pick"><span>Daily Pick</span></button>
         <button class="nav-item" data-view="psxpick"><span>PSX Pick</span></button>
         <button class="nav-item" data-view="trendai"><span>Trend AI</span></button>
@@ -804,6 +805,27 @@
           <div class="chart-wrap" style="height:220px"><canvas id="pickPortfolioChart"></canvas></div>
         </div>
 
+        <div class="card hidden" id="pick-backtest-card">
+          <div class="card-head">
+            <h2>Past-year hold backtest</h2>
+            <select id="pick-hist-window" class="select">
+              <option value="1m">1 month</option>
+              <option value="3m">3 months</option>
+              <option value="6m">6 months</option>
+              <option value="1y" selected>1 year</option>
+              <option value="all">Max history</option>
+            </select>
+          </div>
+          <p class="muted pick-chart-note">What actually happened if you had invested this amount and held — real historical closes, scaled to your investment slider.</p>
+          <div class="cards pick-live-stats" id="pick-hist-stats"></div>
+          <div class="chart-wrap" style="height:260px"><canvas id="pickHistChart"></canvas></div>
+        </div>
+
+        <div class="card hidden" id="pick-analytics-card">
+          <div class="card-head"><h2>Analytical stats</h2><span class="muted" id="pick-analytics-window"></span></div>
+          <div id="pick-analytics" class="pick-prob-grid"></div>
+        </div>
+
         <div class="card">
           <div class="card-head"><h2>Probability snapshot</h2></div>
           <div id="pick-prob-grid" class="pick-prob-grid"></div>
@@ -863,6 +885,55 @@
           </div>
         </div>
 
+        <div class="card pick-fundamentals hidden" id="psx-fundamentals-card">
+          <div class="card-head">
+            <h2>Fundamentals &amp; valuation</h2>
+            <span class="muted" id="psx-fund-company"></span>
+          </div>
+          <p class="muted pick-chart-note">Earnings, valuation and payout quality from the PSX company filings — blended with the technical score to reach the recommendation, so this isn't just chart patterns.</p>
+          <div class="fund-verdict-row">
+            <div id="psx-fund-verdict" class="pick-rec-pill">—</div>
+            <div class="fund-overall">
+              <div class="pick-score" id="psx-overall-score">—</div>
+              <div class="muted">overall score (technical + fundamentals)</div>
+            </div>
+          </div>
+          <div class="cards pick-stats" id="psx-fund-metrics"></div>
+          <div id="psx-fund-factors" class="pick-prob-grid"></div>
+          <p id="psx-fund-notes" class="muted fund-notes"></p>
+        </div>
+
+        <div class="card" id="psx-chatgpt-card">
+          <div class="card-head">
+            <h2>ChatGPT second opinion</h2>
+            <span id="openai-status-pill" class="pill pill-idle">Not connected</span>
+          </div>
+          <p class="muted pick-chart-note">
+            Validates the bot's pick against <strong>ChatGPT</strong> using fundamentals (P/E, earnings yield, market cap)
+            and presents both projections side by side. Requires an OpenAI API key.
+          </p>
+          <div id="openai-cred-form" class="grid-2" style="margin-bottom:12px">
+            <div class="field">
+              <label>OpenAI API key</label>
+              <input type="password" id="openai-api-key" class="input input-wide" autocomplete="off" placeholder="sk-…" />
+            </div>
+            <div class="field" style="display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap">
+              <button id="openai-test-btn" class="btn">Test key</button>
+              <button id="openai-save-btn" class="btn btn-primary">Save key</button>
+              <button id="openai-remove-btn" class="btn btn-danger hidden">Remove</button>
+              <span id="openai-cred-msg" class="save-status"></span>
+            </div>
+          </div>
+          <div class="pick-actions" style="margin-bottom:12px">
+            <button id="psx-llm-validate-btn" class="btn btn-primary">Validate pick with ChatGPT</button>
+            <button id="psx-llm-refresh-btn" class="btn">Force refresh</button>
+            <span id="psx-llm-status" class="save-status"></span>
+          </div>
+          <div id="psx-llm-compare" class="psx-llm-compare muted">
+            Connect OpenAI and run validation to see ChatGPT's projection vs the bot's.
+          </div>
+        </div>
+
         <div class="card pick-controls hidden" id="psx-controls">
           <div class="card-head"><h2>Interactive projection</h2><span class="muted">Drag to explore hold scenarios in real time</span></div>
           <div class="pick-control-grid">
@@ -907,6 +978,27 @@
           <div class="chart-wrap" style="height:220px"><canvas id="psxPortfolioChart"></canvas></div>
         </div>
 
+        <div class="card hidden" id="psx-backtest-card">
+          <div class="card-head">
+            <h2>Past-year hold backtest</h2>
+            <select id="psx-hist-window" class="select">
+              <option value="1m">1 month</option>
+              <option value="3m">3 months</option>
+              <option value="6m">6 months</option>
+              <option value="1y" selected>1 year</option>
+              <option value="all">Max history</option>
+            </select>
+          </div>
+          <p class="muted pick-chart-note">What actually happened if you had invested this amount in PKR and held — real historical closes, scaled to your investment slider.</p>
+          <div class="cards pick-live-stats" id="psx-hist-stats"></div>
+          <div class="chart-wrap" style="height:260px"><canvas id="psxHistChart"></canvas></div>
+        </div>
+
+        <div class="card hidden" id="psx-analytics-card">
+          <div class="card-head"><h2>Analytical stats</h2><span class="muted" id="psx-analytics-window"></span></div>
+          <div id="psx-analytics" class="pick-prob-grid"></div>
+        </div>
+
         <div class="card">
           <div class="card-head"><h2>Probability snapshot</h2></div>
           <div id="psx-prob-grid" class="pick-prob-grid"></div>
@@ -923,10 +1015,113 @@
           <div class="table-wrap">
             <table class="tbl" id="psx-runners-table">
               <thead>
-                <tr><th>#</th><th>Symbol</th><th>Score</th><th>Regime</th><th>Suggested</th><th>Rec</th></tr>
+                <tr><th>#</th><th>Symbol</th><th>Score</th><th title="Blended technical + fundamentals">Overall</th><th>Valuation</th><th>Suggested</th><th>Rec</th></tr>
               </thead>
-              <tbody><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+              <tbody><tr><td colspan="7" class="empty">Loading…</td></tr></tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============ EVALUATOR VIEW ============ -->
+      <section class="view hidden" id="view-evaluator">
+        <p class="section-intro">
+          Strategy assistant that continuously backtests configurations, learns from your <strong>live trade history</strong>,
+          expands search across wider timeframes (1h excluded) and history windows, and surfaces <strong>observations</strong> with detailed
+          per-run stats including <strong>annualized return vs BTC</strong> and an 11–13% goal check.
+          Default candle timeframe is now <strong>4h</strong> — set <code>TRADEBOT_TIMEFRAME=4h</code> in <code>.env</code> and restart.
+        </p>
+
+        <div class="card">
+          <div class="card-head">
+            <h2>Strategy Assistant</h2>
+            <span id="eval-pill" class="pill pill-idle">Stopped</span>
+            <span id="eval-phase-pill" class="pill pill-idle">Phase —</span>
+          </div>
+          <div class="lab-controls evaluator-controls">
+            <label>Budget / cycle
+              <input id="eval-budget" type="number" class="input" min="4" max="120" value="16" />
+            </label>
+            <label>Default months
+              <input id="eval-months" type="number" class="input" min="1" max="24" value="6" />
+            </label>
+            <label>Pause between cycles (s)
+              <input id="eval-pause" type="number" class="input" min="5" max="600" value="45" />
+            </label>
+            <label class="chk"><input id="eval-auto-apply" type="checkbox" /> Auto-apply (demo)</label>
+            <label class="chk"><input id="eval-train-meta" type="checkbox" checked /> Train ML meta-filter</label>
+            <button id="eval-start" class="btn btn-primary">Start</button>
+            <button id="eval-stop" class="btn btn-danger" disabled>Stop</button>
+            <span id="eval-action-status" class="save-status"></span>
+          </div>
+        </div>
+
+        <div class="card eval-assistant-card">
+          <div class="card-head"><h2>Assistant suggestion</h2></div>
+          <div id="eval-suggestion" class="eval-suggestion muted">Start the assistant to receive strategy suggestions.</div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card eval-summary-card eval-summary-return">
+            <div class="card-head"><h2>Return summary</h2><span id="eval-return-grade" class="pill pill-idle">—</span></div>
+            <div id="eval-return-summary" class="eval-plain-summary muted">Waiting for first cycle…</div>
+          </div>
+          <div class="card eval-summary-card eval-summary-risk">
+            <div class="card-head"><h2>Risk summary</h2><span id="eval-risk-grade" class="pill pill-idle">—</span></div>
+            <div id="eval-risk-summary" class="eval-plain-summary muted">Waiting for first cycle…</div>
+          </div>
+        </div>
+
+        <div class="card eval-bottom-line-card hidden" id="eval-bottom-line-card">
+          <div class="card-head"><h2>Bottom line</h2></div>
+          <div id="eval-bottom-line" class="eval-bottom-line"></div>
+          <div id="eval-vs-current" class="muted eval-vs-current"></div>
+          <div id="eval-benchmark-line" class="eval-benchmark-line"></div>
+        </div>
+
+        <div class="cards evaluator-stats">
+          <div class="card stat"><div class="stat-label">Cycles</div><div class="stat-value" id="eval-stat-cycles">0</div></div>
+          <div class="card stat"><div class="stat-label">Live trades</div><div class="stat-value" id="eval-stat-live-trades">—</div></div>
+          <div class="card stat"><div class="stat-label">Best score</div><div class="stat-value" id="eval-stat-best-score">—</div></div>
+          <div class="card stat"><div class="stat-label">Best config</div><div class="stat-value eval-stat-config" id="eval-stat-best-config">—</div></div>
+          <div class="card stat"><div class="stat-label">Last return</div><div class="stat-value" id="eval-stat-last-return">—</div></div>
+          <div class="card stat"><div class="stat-label">Confidence</div><div class="stat-value" id="eval-stat-confidence">—</div></div>
+        </div>
+
+        <div class="grid-2">
+          <div class="card">
+            <div class="card-head"><h2>Observations</h2></div>
+            <div id="eval-observations" class="eval-obs-list muted">No observations yet.</div>
+          </div>
+          <div class="card">
+            <div class="card-head"><h2>Live trade patterns</h2></div>
+            <div id="eval-trade-patterns" class="eval-rec muted">—</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Run history</h2></div>
+          <div class="table-wrap">
+            <table class="table" id="eval-history-table">
+              <thead>
+                <tr><th>Time</th><th>Best</th><th>Return</th><th>Risk</th><th>PnL</th><th>Verdict</th></tr>
+              </thead>
+              <tbody id="eval-history-body">
+                <tr><td colspan="6" class="muted">No runs yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card hidden" id="eval-run-detail-card">
+          <div class="card-head"><h2>Run detail</h2><button id="eval-run-detail-close" class="btn">Close</button></div>
+          <div id="eval-run-detail" class="eval-run-detail"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head"><h2>Live activity</h2></div>
+          <div id="eval-log" class="log eval-log">
+            <div class="muted">Assistant idle. Press Start to begin.</div>
           </div>
         </div>
       </section>

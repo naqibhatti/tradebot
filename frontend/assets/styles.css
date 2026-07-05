@@ -195,6 +195,54 @@ body {
 .log .lv-trade { color: var(--accent-2); }
 .log .lv-warn { color: var(--amber); }
 .log .lv-error { color: var(--red); }
+.log .lv-apply { color: var(--green); }
+.eval-log { max-height: 520px; }
+.evaluator-stats .stat-value.eval-stat-config { font-size: 15px; font-weight: 700; line-height: 1.3; }
+.evaluator-controls .chk { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.eval-rec { font-size: 13px; line-height: 1.55; }
+.eval-rec .tag { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 700; margin-right: 6px; }
+.eval-rec .tag-ok { background: rgba(34,197,94,.15); color: var(--green); }
+.eval-rec .tag-warn { background: rgba(245,158,11,.15); color: var(--amber); }
+.eval-assistant-card { border: 1px solid rgba(34,211,238,.25); background: linear-gradient(135deg, rgba(34,211,238,.05), transparent); }
+.eval-suggestion-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 8px; }
+.eval-suggestion-sub { font-size: 13px; margin-bottom: 8px; }
+.eval-hold-reason { margin: 8px 0; font-size: 13px; }
+.eval-steps { margin: 8px 0 0 18px; font-size: 13px; color: var(--muted); }
+.eval-obs-list { display: flex; flex-direction: column; gap: 10px; max-height: 360px; overflow-y: auto; }
+.eval-obs { padding: 10px 12px; border-radius: 8px; border: 1px solid rgba(38,49,73,.5); background: rgba(15,20,30,.4); }
+.eval-obs-strong, .eval-obs-suggest { border-color: rgba(34,197,94,.35); }
+.eval-obs-warn { border-color: rgba(245,158,11,.35); }
+.eval-obs-cat { font-size: 10px; text-transform: uppercase; letter-spacing: .5px; color: var(--accent); margin-bottom: 4px; }
+.eval-obs-title { font-weight: 700; font-size: 13px; margin-bottom: 4px; }
+.eval-obs-detail { font-size: 12.5px; line-height: 1.45; }
+.eval-pattern-insight { font-size: 12.5px; margin-top: 6px; color: var(--muted); }
+.eval-run-detail h3 { font-size: 13px; margin: 14px 0 8px; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }
+.table-compact td, .table-compact th { padding: 6px 10px; font-size: 12.5px; }
+.eval-hist-row { cursor: pointer; }
+.eval-hist-row:hover { background: rgba(34,211,238,.06); }
+.eval-plain-summary { font-size: 14px; line-height: 1.55; }
+.eval-plain-summary .lead { font-size: 15px; margin-bottom: 10px; color: var(--text); }
+.eval-plain-summary ul { margin: 8px 0 0 18px; padding: 0; color: var(--muted); font-size: 13px; }
+.eval-summary-return { border-color: rgba(34,197,94,.22); }
+.eval-summary-risk { border-color: rgba(245,158,11,.22); }
+.eval-bottom-line-card { border-color: rgba(96,165,250,.25); background: rgba(96,165,250,.04); }
+.eval-bottom-line { font-size: 15px; font-weight: 600; line-height: 1.5; }
+.eval-benchmark-line { margin-top: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 1.5; background: rgba(96,165,250,.08); border: 1px solid rgba(96,165,250,.22); }
+.eval-benchmark-line.below-target { background: rgba(245,158,11,.08); border-color: rgba(245,158,11,.25); }
+.eval-benchmark-line.on-target { background: rgba(34,197,94,.08); border-color: rgba(34,197,94,.25); }
+.pill-ret-strong, .pill-ret-positive { color: var(--green); border-color: rgba(34,197,94,.4); background: rgba(34,197,94,.08); }
+.pill-ret-flat { color: var(--amber); border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.08); }
+.pill-ret-negative { color: var(--red); border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.08); }
+.pill-risk-low { color: var(--green); border-color: rgba(34,197,94,.4); background: rgba(34,197,94,.08); }
+.pill-risk-moderate { color: var(--amber); border-color: rgba(245,158,11,.4); background: rgba(245,158,11,.08); }
+.pill-risk-high { color: var(--red); border-color: rgba(239,68,68,.4); background: rgba(239,68,68,.08); }
+.psx-llm-compare { font-size: 13px; line-height: 1.5; }
+.psx-llm-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+.psx-llm-col { padding: 12px; border-radius: 8px; border: 1px solid rgba(38,49,73,.55); background: rgba(15,20,30,.35); }
+.psx-llm-col h3 { margin: 0 0 10px; font-size: 13px; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); }
+.psx-llm-row { display: flex; justify-content: space-between; gap: 10px; padding: 5px 0; border-bottom: 1px solid rgba(38,49,73,.35); }
+.psx-llm-agree { margin: 10px 0; padding: 10px 12px; border-radius: 8px; background: rgba(96,165,250,.08); border: 1px solid rgba(96,165,250,.25); }
+@media (max-width: 900px) { .psx-llm-grid { grid-template-columns: 1fr; } }
 
 /* ---------- Confidence breakdown ---------- */
 .action-reason {
@@ -347,6 +395,19 @@ input[type="range"]::-webkit-slider-thumb {
 .pick-rec-pill { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 12px; background: rgba(34,197,94,0.15); color: #86efac; text-transform: capitalize; }
 .pick-rec-pill.strong-accumulate { background: rgba(34,197,94,0.22); color: #bbf7d0; }
 .pick-rec-pill.avoid { background: rgba(239,68,68,0.15); color: #fca5a5; }
+
+/* Fundamentals & valuation card */
+.pick-fundamentals { margin-bottom: 14px; border: 1px solid rgba(96,165,250,0.28); background: linear-gradient(135deg, rgba(96,165,250,0.06), transparent); }
+.fund-verdict-row { display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin: 6px 0 14px; }
+.fund-overall { text-align: right; }
+.fund-notes { margin: 12px 0 0; }
+.pick-rec-pill.fund-undervalued, .fund-tag.fund-undervalued { background: rgba(34,197,94,0.22); color: #bbf7d0; }
+.pick-rec-pill.fund-fairly_valued, .fund-tag.fund-fairly_valued { background: rgba(96,165,250,0.18); color: #bfdbfe; }
+.pick-rec-pill.fund-richly_valued, .fund-tag.fund-richly_valued { background: rgba(234,179,8,0.18); color: #fde68a; }
+.pick-rec-pill.fund-expensive, .fund-tag.fund-expensive { background: rgba(249,115,22,0.18); color: #fdba74; }
+.pick-rec-pill.fund-loss_making, .fund-tag.fund-loss_making { background: rgba(239,68,68,0.18); color: #fca5a5; }
+.pick-rec-pill.fund-unrated, .fund-tag.fund-unrated { background: rgba(148,163,184,0.18); color: #cbd5e1; }
+.fund-tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; text-transform: capitalize; }
 .pick-score-wrap { text-align: right; }
 .pick-score { font-size: 42px; font-weight: 700; color: var(--accent-2); line-height: 1; }
 .pick-stats { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }

@@ -108,6 +108,15 @@ class CredentialsSave(BaseModel):
     api_passphrase: str = Field(min_length=1)
 
 
+class OpenAICredentialsSave(BaseModel):
+    api_key: str = Field(min_length=8, max_length=256)
+
+
+class PsxLlmValidateRequest(BaseModel):
+    symbol: Optional[str] = Field(default=None, max_length=16)
+    refresh: bool = False
+
+
 class ModeUpdate(BaseModel):
     mode: str = Field(pattern="^(demo|live)$")
 
@@ -140,6 +149,21 @@ class TrendTrainRequest(BaseModel):
     symbol: str = Field(default="BTC/USDT")
     timeframe: str = Field(default="1m", pattern="^(1m|3m|5m|15m|30m|1h|4h)$")
     days: int = Field(default=1095, ge=30, le=1095)
+
+
+class EvaluatorRunRequest(BaseModel):
+    budget: int = Field(default=20, ge=4, le=120)
+    months: int = Field(default=6, ge=1, le=24)
+    apply: bool = False
+    train_meta: bool = False
+
+
+class EvaluatorStartRequest(BaseModel):
+    budget: int = Field(default=16, ge=4, le=120)
+    months: int = Field(default=6, ge=1, le=24)
+    auto_apply: bool = False
+    train_meta: bool = True
+    pause_seconds: int = Field(default=45, ge=5, le=600)
 
 
 class DailyPickSimulate(BaseModel):

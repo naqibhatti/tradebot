@@ -36,7 +36,7 @@ from backend.storage.models import BalanceSnapshot, NcoListing, Position, Signal
 from backend.trading.nco import NcoRunner
 from backend.trading import portfolio as pf
 from backend.trading.brokers import BrokerBase, make_broker, normalize_symbol
-from backend.trading.risk import RiskManager
+from backend.trading.risk import RiskDecision, RiskManager
 import backend.strategies  # noqa: F401  (registers all strategies)
 from backend.strategies.base import StrategyContext, get_strategy
 
@@ -47,6 +47,9 @@ _REGIME_ROUTE = {
     "range": "mean_reversion",
     "volatile": "breakout",
 }
+
+# Signals above this confidence skip regime/MTF/meta filters and risk-frequency gates.
+_HIGH_CONF_BYPASS = 50.0
 
 _TF_HOURS = {
     "1m": 1 / 60, "3m": 3 / 60, "5m": 5 / 60, "15m": 15 / 60, "30m": 30 / 60,
@@ -405,13 +408,14 @@ class TradingEngine:
 
             direction = sig.direction
             confidence = sig.confidence
+            high_conf = self.high_confidence_bypass(confidence)
             atr_val = float(regime.atr_pct / 100.0 * float(df["close"].iloc[-1])) if regime else self._atr(df)
 
             want_trade = direction != "flat"
             spot_short_blocked = market_type == "spot" and direction == "short"
             if spot_short_blocked:
                 want_trade = False
-            if regime_veto:
+            if regime_veto and not high_conf:
                 want_trade = False
 
             # Multi-timeframe agreement filter.
@@ -422,14 +426,16 @@ class TradingEngine:
                 mtf_align = "aligned" if (direction == "long" and htrend > 0) or (direction == "short" and htrend < 0) else (
                     "conflict" if htrend != 0 else "neutral"
                 )
-                if (direction == "long" and htrend < 0) or (direction == "short" and htrend > 0):
+                if ((direction == "long" and htrend < 0) or (direction == "short" and htrend > 0)) and not high_conf:
                     want_trade = False
                     mtf_conflict = True
+                elif high_conf and htrend != 0 and mtf_align == "conflict":
+                    mtf_align = "bypassed"
 
             # Meta-labeling filter.
             meta_prob = 0.0
             meta_blocked = False
-            if want_trade and params.get("use_meta_filter"):
+            if want_trade and params.get("use_meta_filter") and not high_conf:
                 from backend.ml.meta_model import latest_features, load_meta_model
                 if symbol not in meta_cache:
                     sym_model = load_meta_model(symbol)
@@ -501,52 +507,61 @@ class TradingEngine:
             elif existing_pos and existing_pos.side == direction:
                 is_add = True
 
-            safety = risk.check_safety_rails(
-                consecutive_losses=consecutive_losses,
-                loss_streak_paused_until=self._loss_streak_paused_until,
-                api_errors=self._api_errors,
-                circuit_paused_until=self._circuit_paused_until,
-                spread_bps=spread_bps,
-                live_read_only=bool(params.get("live_read_only")),
-                mode=mode,
-            ) if want_trade else None
+            if high_conf and want_trade:
+                safety = RiskDecision(True, "high-confidence bypass (>50)")
+                gate = RiskDecision(True, "high-confidence bypass (>50)")
+            else:
+                safety = risk.check_safety_rails(
+                    consecutive_losses=consecutive_losses,
+                    loss_streak_paused_until=self._loss_streak_paused_until,
+                    api_errors=self._api_errors,
+                    circuit_paused_until=self._circuit_paused_until,
+                    spread_bps=spread_bps,
+                    live_read_only=bool(params.get("live_read_only")),
+                    mode=mode,
+                ) if want_trade else None
 
-            gate = risk.can_open(
-                confidence=confidence, equity=equity, day_start_equity=day_start_equity,
-                open_symbols=open_symbols, open_position_count=open_count,
-                trades_today=trades_today,
-                last_trade_time=last_trade_time, symbol=normalize_symbol(symbol),
-                skip_min_interval=skip_interval or is_add,
-                is_add_to_position=is_add,
-            ) if want_trade and safety and safety.allowed else None
-            if want_trade and safety and not safety.allowed:
-                gate = safety
-            elif want_trade and gate and not gate.allowed and confidence >= float(params.get("signal_threshold", 60.0)):
-                self._log("info", f"{symbol}: entry blocked — {gate.reason}")
-                if "drawdown" in gate.reason.lower():
-                    today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
-                    if self._drawdown_notified_date != today:
-                        self._drawdown_notified_date = today
-                        notify_drawdown_kill(drawdown_pct, equity)
+                gate = risk.can_open(
+                    confidence=confidence, equity=equity, day_start_equity=day_start_equity,
+                    open_symbols=open_symbols, open_position_count=open_count,
+                    trades_today=trades_today,
+                    last_trade_time=last_trade_time, symbol=normalize_symbol(symbol),
+                    skip_min_interval=skip_interval or is_add,
+                    is_add_to_position=is_add,
+                ) if want_trade and safety and safety.allowed else None
+                if want_trade and safety and not safety.allowed:
+                    gate = safety
+                elif want_trade and gate and not gate.allowed and self.confidence_allows_trade(
+                    confidence, float(params.get("signal_threshold", 60.0))
+                ):
+                    self._log("info", f"{symbol}: entry blocked — {gate.reason}")
+                    if "drawdown" in gate.reason.lower():
+                        today = dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%d")
+                        if self._drawdown_notified_date != today:
+                            self._drawdown_notified_date = today
+                            notify_drawdown_kill(drawdown_pct, equity)
 
             use_exchange_stops = bool(params.get("use_exchange_stops")) and mode == "live"
 
             # Portfolio sizing multiplier (Phase 2) + confidence scaling.
             size_mult = 1.0
             if want_trade:
-                size_mult *= pf.confidence_multiplier(
-                    confidence, float(params.get("signal_threshold", 60.0))
-                )
-                if params.get("use_kelly"):
-                    size_mult *= kelly_mult
-                if params.get("use_vol_target"):
-                    rv = pf.realized_daily_vol_pct(df["close"].tail(60).tolist(), bars_per_day)
-                    size_mult *= pf.vol_target_multiplier(float(params.get("vol_target_pct", 2.0)), rv)
-                if params.get("use_correlation_cap"):
-                    size_mult *= pf.correlation_multiplier(open_count)
-                size_mult *= pf.drawdown_multiplier(drawdown_pct)
-                if params.get("use_meta_filter") and meta_prob > 0:
-                    size_mult *= min(1.5, 0.5 + meta_prob)
+                if high_conf:
+                    size_mult = pf.confidence_multiplier(confidence, _HIGH_CONF_BYPASS)
+                else:
+                    size_mult *= pf.confidence_multiplier(
+                        confidence, float(params.get("signal_threshold", 60.0))
+                    )
+                    if params.get("use_kelly"):
+                        size_mult *= kelly_mult
+                    if params.get("use_vol_target"):
+                        rv = pf.realized_daily_vol_pct(df["close"].tail(60).tolist(), bars_per_day)
+                        size_mult *= pf.vol_target_multiplier(float(params.get("vol_target_pct", 2.0)), rv)
+                    if params.get("use_correlation_cap"):
+                        size_mult *= pf.correlation_multiplier(open_count)
+                    size_mult *= pf.drawdown_multiplier(drawdown_pct)
+                    if params.get("use_meta_filter") and meta_prob > 0:
+                        size_mult *= min(1.5, 0.5 + meta_prob)
 
             sizing = None
             sizing_blocked_reason: str | None = None
@@ -558,9 +573,12 @@ class TradingEngine:
                 )
                 if sizing.allowed:
                     required = sizing.margin if market_type == "futures" else sizing.notional
-                    if not pf.net_exposure_allows(
-                        net_exp_pct, direction, sizing.notional, equity,
-                        float(params.get("net_exposure_limit_pct", 80.0)),
+                    if (
+                        not high_conf
+                        and not pf.net_exposure_allows(
+                            net_exp_pct, direction, sizing.notional, equity,
+                            float(params.get("net_exposure_limit_pct", 80.0)),
+                        )
                     ):
                         sizing_blocked_reason = (
                             f"Net exposure limit ({float(params.get('net_exposure_limit_pct', 80.0)):.0f}%) would be exceeded"
@@ -596,7 +614,8 @@ class TradingEngine:
             breakdown.update({"strength": round(sig.strength, 3), "reason": sig.reason,
                               "strategy": strat.name, "regime": regime.as_dict() if regime else None,
                               "mtf_alignment": mtf_align, "meta_prob": round(meta_prob, 3),
-                              "spread_bps": round(spread_bps, 2), "onchain_score": round(onchain_score, 4)})
+                              "spread_bps": round(spread_bps, 2), "onchain_score": round(onchain_score, 4),
+                              "high_confidence_bypass": high_conf})
             if sentiment_detail is not None:
                 breakdown["sentiment"] = sentiment_detail.as_dict()
 
@@ -687,6 +706,14 @@ class TradingEngine:
         return loop_iv
 
     # -- indicator helpers ------------------------------------------------
+    @staticmethod
+    def high_confidence_bypass(confidence: float) -> bool:
+        return confidence > _HIGH_CONF_BYPASS
+
+    @staticmethod
+    def confidence_allows_trade(confidence: float, signal_threshold: float) -> bool:
+        return confidence > _HIGH_CONF_BYPASS or confidence >= signal_threshold
+
     def _maybe_exit_on_reversal(
         self,
         *,
@@ -702,11 +729,12 @@ class TradingEngine:
         sig_reason: str,
     ) -> bool:
         """Close an open position when the active strategy flips to the opposite side."""
-        if not params.get("use_signal_reversal_exit", True):
-            return False
+        threshold = float(params.get("signal_threshold", 60.0))
         if direction == "flat":
             return False
-        if confidence < float(params.get("signal_threshold", 60.0)):
+        if not self.confidence_allows_trade(confidence, threshold):
+            return False
+        if not params.get("use_signal_reversal_exit", True) and not self.high_confidence_bypass(confidence):
             return False
         exit_price = prices.get(symbol)
         if exit_price is None:

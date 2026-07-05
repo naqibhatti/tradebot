@@ -49,7 +49,7 @@ class Settings(BaseSettings):
     # Stored as a raw comma-separated string (avoids pydantic-settings trying to
     # JSON-decode a list from the env value). Use the ``symbols`` property below.
     symbols_raw: str = Field(default="BTC/USDT,ETH/USDT,SOL/USDT", alias="TRADEBOT_SYMBOLS")
-    timeframe: str = Field(default="1h", alias="TRADEBOT_TIMEFRAME")
+    timeframe: str = Field(default="4h", alias="TRADEBOT_TIMEFRAME")
     loop_interval: int = Field(default=60, alias="TRADEBOT_LOOP_INTERVAL")
 
     # --- Paper / demo mode ---
@@ -60,6 +60,10 @@ class Settings(BaseSettings):
     cryptopanic_api_key: str = Field(default="", alias="CRYPTOPANIC_API_KEY")
     lunarcrush_api_key: str = Field(default="", alias="LUNARCRUSH_API_KEY")
     user_agent: str = Field(default="KuCoinTradeBot/1.0", alias="TRADEBOT_USER_AGENT")
+
+    # --- OpenAI (PSX ChatGPT validation) ---
+    openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
+    openai_model: str = Field(default="gpt-4o-mini", alias="OPENAI_MODEL")
 
     # --- Alerts (optional) ---
     webhook_url: str = Field(default="", alias="TRADEBOT_WEBHOOK_URL")
